@@ -33,6 +33,7 @@ export default function BarcodeScannerPage() {
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const productPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const priceInputRef = useRef<HTMLInputElement | null>(null);
   const [isScanning, setIsScanning] = useState(false);
@@ -40,6 +41,9 @@ export default function BarcodeScannerPage() {
   const [activeCameraIdx, setActiveCameraIdx] = useState<number>(0);
   const [scanTimedOut, setScanTimedOut] = useState(false);
   const [isDecodingPhoto, setIsDecodingPhoto] = useState(false);
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [isSearchingImages, setIsSearchingImages] = useState(false);
+  const [webImages, setWebImages] = useState<Array<{ url: string; title: string; source: string }>>([]);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState('');
   const [isLookingUp, setIsLookingUp] = useState(false);
@@ -367,6 +371,146 @@ export default function BarcodeScannerPage() {
     } finally {
       setIsDecodingPhoto(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const convertFileToWebp = async (file: File): Promise<File> => {
+    const imgUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new window.Image();
+        el.onload = () => resolve(el);
+        el.onerror = reject;
+        el.src = imgUrl;
+      });
+      const size = 800;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return file;
+
+      // Clean warm e-commerce studio background
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, size, size);
+
+      const scale = Math.min((size * 0.88) / img.width, (size * 0.88) / img.height);
+      const drawW = img.width * scale;
+      const drawH = img.height * scale;
+      ctx.drawImage(img, (size - drawW) / 2, (size - drawH) / 2, drawW, drawH);
+
+      const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/webp', 0.85));
+      if (!blob) return file;
+      return new File([blob], 'product.webp', { type: 'image/webp' });
+    } finally {
+      URL.revokeObjectURL(imgUrl);
+    }
+  };
+
+  const handleProductPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!user || !supabase) {
+      showToast('Please sign in first to upload product images.', 'info');
+      setIsAuthOpen(true);
+      return;
+    }
+
+    setIsUploadingImage(true);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        setIsAuthOpen(true);
+        return;
+      }
+
+      const webpFile = await convertFileToWebp(file);
+      const fd = new FormData();
+      fd.append('file', webpFile);
+      fd.append('barcode', result?.barcode || manualCode.trim() || 'product');
+
+      const res = await fetch('/api/images/upload', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Failed to upload WebP image.', 'error');
+      } else {
+        setImageUrl(data.url);
+        const kb = Math.round((data.bytes || 0) / 1024);
+        showToast(`Converted to WebP (${kb} KB) & saved to Supabase Storage!`, 'success');
+      }
+    } catch {
+      showToast('Error converting/uploading product image.', 'error');
+    } finally {
+      setIsUploadingImage(false);
+      if (productPhotoInputRef.current) productPhotoInputRef.current.value = '';
+    }
+  };
+
+  const handleSearchWebImages = async () => {
+    const q = name.trim() || result?.barcode || manualCode.trim();
+    if (!q) {
+      showToast('Enter a product name first to search images.', 'info');
+      return;
+    }
+    setIsSearchingImages(true);
+    setWebImages([]);
+    try {
+      const res = await fetch(`/api/images/search?q=${encodeURIComponent(q)}`);
+      const data = await res.json();
+      const list = data.images || [];
+      setWebImages(list);
+      if (list.length === 0) {
+        showToast('No public images found for that name — snap a photo to auto-convert to WebP!', 'info');
+      }
+    } catch {
+      showToast('Failed to search web images.', 'error');
+    } finally {
+      setIsSearchingImages(false);
+    }
+  };
+
+  const handlePickWebImage = async (remoteUrl: string) => {
+    if (!user || !supabase) {
+      setImageUrl(remoteUrl);
+      showToast('Selected image URL (sign in to store a copy in Supabase).', 'info');
+      return;
+    }
+    setIsUploadingImage(true);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        setImageUrl(remoteUrl);
+        return;
+      }
+      const res = await fetch('/api/images/upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          sourceUrl: remoteUrl,
+          barcode: result?.barcode || manualCode.trim() || 'product',
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.url) {
+        setImageUrl(data.url);
+        setWebImages([]);
+        showToast('Saved product image to your Supabase Storage!', 'success');
+      } else {
+        setImageUrl(remoteUrl);
+      }
+    } catch {
+      setImageUrl(remoteUrl);
+    } finally {
+      setIsUploadingImage(false);
     }
   };
 
@@ -706,8 +850,16 @@ export default function BarcodeScannerPage() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-start">
-            {/* Image Preview */}
-            <div className="sm:col-span-4 flex flex-col items-center gap-2">
+            {/* Image Preview + WebP Capture + Web Search */}
+            <div className="sm:col-span-4 flex flex-col items-center gap-2.5">
+              <input
+                ref={productPhotoInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleProductPhotoUpload}
+                className="hidden"
+              />
               <div className="w-full aspect-square max-w-[200px] rounded-2xl border border-[#E7E0D3] bg-[#FAF7F0] overflow-hidden flex items-center justify-center">
                 {imageUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
@@ -720,6 +872,62 @@ export default function BarcodeScannerPage() {
                   <ScanBarcode className="w-12 h-12 text-slate-300" />
                 )}
               </div>
+
+              <div className="flex flex-col gap-1.5 w-full max-w-[200px]">
+                <button
+                  type="button"
+                  disabled={isUploadingImage}
+                  onClick={() => productPhotoInputRef.current?.click()}
+                  className="w-full py-2 px-3 bg-[#174D24] hover:bg-[#1D5E2C] text-white rounded-full text-[11px] font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  {isUploadingImage ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ImagePlus className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isUploadingImage ? 'Converting WebP...' : 'Snap / Upload (WebP)'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isSearchingImages}
+                  onClick={handleSearchWebImages}
+                  className="w-full py-2 px-3 bg-[#F3EDE2] hover:bg-[#E8F0DC] text-[#174D24] border border-[#E7E0D3] rounded-full text-[11px] font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  {isSearchingImages ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Search className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isSearchingImages ? 'Searching...' : 'Find Web Image'}</span>
+                </button>
+              </div>
+
+              {webImages.length > 0 && (
+                <div className="w-full max-w-[220px] bg-[#FAF7F0] p-2 rounded-2xl border border-[#E7E0D3] space-y-1.5">
+                  <div className="text-[10px] font-bold text-slate-600 text-center">
+                    Tap an image to use &amp; save:
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {webImages.slice(0, 6).map((img, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        onClick={() => handlePickWebImage(img.url)}
+                        className="aspect-square rounded-lg bg-white border border-[#E7E0D3] hover:border-[#174D24] overflow-hidden p-0.5"
+                        title={`${img.title} (${img.source})`}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={img.url}
+                          alt={img.title}
+                          className="w-full h-full object-contain"
+                        />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Editable Fields */}
