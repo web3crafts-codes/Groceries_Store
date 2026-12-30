@@ -428,20 +428,27 @@ export default function BarcodeScannerPage() {
       const webpFile = await convertFileToWebp(file);
       const fd = new FormData();
       fd.append('file', webpFile);
+      fd.append('name', name.trim());
       fd.append('barcode', result?.barcode || manualCode.trim() || 'product');
 
-      const res = await fetch('/api/images/upload', {
+      const res = await fetch('/api/images/smart-resolve', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
         body: fd,
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast(data.error || 'Failed to upload WebP image.', 'error');
+        showToast(data.error || 'Failed to resolve product image.', 'error');
       } else {
         setImageUrl(data.url);
         const kb = Math.round((data.bytes || 0) / 1024);
-        showToast(`Converted to WebP (${kb} KB) & saved to Supabase Storage!`, 'success');
+        if (data.method === 'web') {
+          showToast(`Found a better web photo (${kb} KB) & saved to Supabase Storage!`, 'success');
+        } else if (data.method === 'gemini') {
+          showToast(`Generated studio image with Gemini (${kb} KB) & saved to Supabase Storage!`, 'success');
+        } else {
+          showToast(`Converted your snap to WebP (${kb} KB) & saved to Supabase Storage!`, 'success');
+        }
       }
     } catch {
       showToast('Error converting/uploading product image.', 'error');
@@ -885,7 +892,7 @@ export default function BarcodeScannerPage() {
                   ) : (
                     <ImagePlus className="w-3.5 h-3.5" />
                   )}
-                  <span>{isUploadingImage ? 'Converting WebP...' : 'Snap / Upload (WebP)'}</span>
+                  <span>{isUploadingImage ? 'Finding / Generating...' : 'Snap Sample (Auto Web / Gemini)'}</span>
                 </button>
 
                 <button
