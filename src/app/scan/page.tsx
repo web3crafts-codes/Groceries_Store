@@ -91,6 +91,9 @@ export default function BarcodeScannerPage() {
       setUnit(data.unit || '1 pack');
       setPrice(data.price ? String(data.price) : '');
       setMrp(data.mrp ? String(data.mrp) : '');
+      if (typeof data.stockQuantity === 'number') {
+        setStock(String(data.stockQuantity));
+      }
       setImageUrl(data.imageUrl || '');
       setDescription(data.description || `Barcode: ${clean}`);
 
@@ -108,7 +111,9 @@ export default function BarcodeScannerPage() {
         setCategoryId('cat_daily_groceries');
       }
 
-      if (data.found && data.price) {
+      if (data.source === 'store') {
+        showToast(`Already in your store: ${data.name} (₹${data.price}). You can update price/details below.`, 'success');
+      } else if (data.found && data.price) {
         showToast(`Detected: ${data.name} (₹${data.price})`, 'success');
       } else if (data.found) {
         showToast(`Detected "${data.name}" — please enter the selling price.`, 'info');
@@ -414,7 +419,30 @@ export default function BarcodeScannerPage() {
       if (!res.ok) {
         showToast(payload.error || 'Could not save product.', 'error');
       } else {
-        showToast(`Saved "${name}" to Desi Kirana database!`, 'success');
+        const wasExisting = result?.source === 'store';
+        showToast(
+          wasExisting
+            ? `Updated "${name}" (₹${price}) in your store!`
+            : `Added "${name}" to your store!`,
+          'success'
+        );
+        if (payload.product) {
+          setResult(prev =>
+            prev
+              ? {
+                  ...prev,
+                  found: true,
+                  source: 'store',
+                  name: payload.product.name,
+                  price: Number(payload.product.price),
+                  mrp: payload.product.compare_at_price ? Number(payload.product.compare_at_price) : Number(payload.product.price),
+                  stockQuantity: Number(payload.product.stock_quantity),
+                  storeProductId: payload.product.id,
+                  storeSlug: payload.product.slug,
+                }
+              : prev
+          );
+        }
       }
     } catch {
       showToast('Network error while saving product.', 'error');
@@ -635,7 +663,9 @@ export default function BarcodeScannerPage() {
               )}
               <div>
                 <h2 className="text-base font-black text-slate-900">
-                  {result.found && result.price
+                  {result.source === 'store'
+                    ? 'Already Available in Your Store'
+                    : result.found && result.price
                     ? 'Product & Price Auto-Detected'
                     : result.found
                     ? 'Product Detected — Enter Price'
@@ -644,11 +674,21 @@ export default function BarcodeScannerPage() {
                 <div className="text-xs text-slate-500">
                   Barcode: <span className="font-mono font-bold">{result.barcode}</span> • Source:{' '}
                   <span className="font-semibold uppercase">
-                    {result.source === 'none' ? 'Manual Entry' : result.source}
+                    {result.source === 'store'
+                      ? 'Your Store Database'
+                      : result.source === 'none'
+                      ? 'Manual Entry'
+                      : result.source}
                   </span>
                 </div>
               </div>
             </div>
+
+            {result.source === 'store' && (
+              <span className="px-3 py-1 rounded-full bg-[#E8F0DC] text-[#174D24] border border-[#174D24]/25 text-xs font-extrabold">
+                ✓ Already Added • Update Price or Details Below
+              </span>
+            )}
 
             {matchingStoreProduct && (
               <button
@@ -797,7 +837,11 @@ export default function BarcodeScannerPage() {
               className="px-6 py-3 bg-[#174D24] hover:bg-[#1D5E2C] text-white rounded-full text-sm font-bold inline-flex items-center gap-2 shadow-md disabled:opacity-50"
             >
               {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-              <span>Save Product to Supabase Store</span>
+              <span>
+                {result.source === 'store'
+                  ? 'Update Product & Price in Store'
+                  : 'Save Product to Supabase Store'}
+              </span>
             </button>
           </div>
         </form>

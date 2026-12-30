@@ -13,6 +13,7 @@ export interface BarcodeLookupResult {
   imageUrl: string;
   price: number | null;
   mrp: number | null;
+  stockQuantity?: number;
   storeProductId?: string;
   storeSlug?: string;
 }
@@ -53,44 +54,13 @@ export async function GET(
     return NextResponse.json({ error: 'Invalid barcode' }, { status: 400 });
   }
 
-  // 0. Check shared multi-project `catalog.products` schema if available
-  try {
-    const catSb = getServerSupabase('catalog');
-    if (catSb) {
-      const { data: catProd } = await catSb
-        .from('products')
-        .select('*')
-        .eq('barcode', code)
-        .limit(1)
-        .maybeSingle();
-
-      if (catProd) {
-        return NextResponse.json({
-          found: true,
-          source: 'store',
-          barcode: code,
-          name: catProd.name,
-          brand: catProd.brand || 'Shared Catalog',
-          unit: catProd.unit || '1 unit',
-          categoryHint: catProd.category_name || 'cat_daily_groceries',
-          description: catProd.description || '',
-          imageUrl: catProd.image_url || '',
-          price: Number(catProd.price),
-          mrp: catProd.mrp ? Number(catProd.mrp) : Number(catProd.price),
-        } satisfies BarcodeLookupResult);
-      }
-    }
-  } catch {
-    // Catalog schema not yet created/exposed; continue to freshmart store
-  }
-
-  // 1. Check if product already exists in our Supabase store
+  // 1. Check if product already exists in our Supabase store (`freshmart.products`)
   try {
     const sb = getServerSupabase('freshmart');
     if (sb) {
       const { data: existing } = await sb
         .from('products')
-        .select('id, name, slug, unit, price, compare_at_price, description, image_url, category_id')
+        .select('id, name, slug, unit, price, compare_at_price, description, image_url, category_id, stock_quantity')
         .or(`id.eq.barcode_${code},slug.ilike.%${code}%,description.ilike.%${code}%`)
         .limit(1)
         .maybeSingle();
@@ -108,13 +78,45 @@ export async function GET(
           imageUrl: existing.image_url || '',
           price: Number(existing.price),
           mrp: existing.compare_at_price ? Number(existing.compare_at_price) : Number(existing.price),
+          stockQuantity: Number(existing.stock_quantity ?? 25),
           storeProductId: existing.id,
           storeSlug: existing.slug,
         } satisfies BarcodeLookupResult);
       }
     }
   } catch {
-    // Continue to external barcode databases
+    // Continue to shared catalog & external barcode databases
+  }
+
+  // 2. Check shared multi-project `catalog.products` schema if available
+  try {
+    const catSb = getServerSupabase('catalog');
+    if (catSb) {
+      const { data: catProd } = await catSb
+        .from('products')
+        .select('*')
+        .eq('barcode', code)
+        .limit(1)
+        .maybeSingle();
+
+      if (catProd) {
+        return NextResponse.json({
+          found: true,
+          source: 'openfoodfacts',
+          barcode: code,
+          name: catProd.name,
+          brand: catProd.brand || 'Shared Catalog',
+          unit: catProd.unit || '1 unit',
+          categoryHint: catProd.category_name || 'cat_daily_groceries',
+          description: catProd.description || '',
+          imageUrl: catProd.image_url || '',
+          price: Number(catProd.price),
+          mrp: catProd.mrp ? Number(catProd.mrp) : Number(catProd.price),
+        } satisfies BarcodeLookupResult);
+      }
+    }
+  } catch {
+    // Catalog schema not yet created/exposed; continue
   }
 
   // 2. Query Open Food Facts (groceries, snacks, beverages, staples)
