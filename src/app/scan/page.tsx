@@ -36,6 +36,7 @@ export default function BarcodeScannerPage() {
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const priceInputRef = useRef<HTMLInputElement | null>(null);
   const [isScanning, setIsScanning] = useState(false);
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [scanTimedOut, setScanTimedOut] = useState(false);
   const [isDecodingPhoto, setIsDecodingPhoto] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -193,7 +194,7 @@ export default function BarcodeScannerPage() {
     }
   };
 
-  const startCamera = async () => {
+  const startCamera = async (preferredFacing: 'environment' | 'user' = facingMode) => {
     setCameraError(null);
     setScanTimedOut(false);
     if (
@@ -215,35 +216,25 @@ export default function BarcodeScannerPage() {
         setScanTimedOut(true);
       }, 6000);
 
-      let cameraConfig: string | MediaTrackConstraints = { facingMode: 'environment' };
-      try {
-        const cameras = await Html5Qrcode.getCameras();
-        if (cameras && cameras.length > 0) {
-          const backCam = cameras.find(c => /back|rear|environment/i.test(c.label));
-          cameraConfig = backCam ? backCam.id : cameras[0].id;
-        }
-      } catch {
-        // Fallback to facingMode constraint
-      }
+      const scanConfig = {
+        fps: 12,
+        aspectRatio: 1.5,
+        videoConstraints: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+      };
 
-      await scanner.start(
-        cameraConfig,
-        {
-          fps: 12,
-          aspectRatio: 1.5,
-          videoConstraints: {
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          },
-        },
-        async decodedText => {
-          await stopCamera();
-          await lookupBarcode(decodedText);
-        },
-        () => {
-          // ignore per-frame scan misses
-        }
-      );
+      const onDecoded = async (decodedText: string) => {
+        await stopCamera();
+        await lookupBarcode(decodedText);
+      };
+
+      try {
+        await scanner.start({ facingMode: { exact: preferredFacing } }, scanConfig, onDecoded, () => {});
+      } catch {
+        await scanner.start({ facingMode: preferredFacing }, scanConfig, onDecoded, () => {});
+      }
     } catch (err: any) {
       setIsScanning(false);
       setCameraError(
@@ -473,7 +464,7 @@ export default function BarcodeScannerPage() {
               <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
                 <button
                   type="button"
-                  onClick={startCamera}
+                  onClick={() => startCamera('environment')}
                   className="px-5 py-2.5 bg-[#174D24] hover:bg-[#1D5E2C] text-white rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-md transition-colors"
                 >
                   <Camera className="w-4 h-4" />
@@ -518,6 +509,19 @@ export default function BarcodeScannerPage() {
                 className="px-5 py-2 bg-[#FACC15] hover:bg-yellow-300 text-[#174D24] rounded-full text-xs font-extrabold inline-flex items-center gap-1.5"
               >
                 <span>Enter Name &amp; Price Manually</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const next = facingMode === 'environment' ? 'user' : 'environment';
+                  setFacingMode(next);
+                  await stopCamera();
+                  await startCamera(next);
+                }}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-full text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Camera className="w-4 h-4" />
+                <span>{facingMode === 'environment' ? 'Use Front Cam' : 'Use Back Cam'}</span>
               </button>
               <button
                 type="button"
