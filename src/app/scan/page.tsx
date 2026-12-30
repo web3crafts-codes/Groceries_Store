@@ -1,0 +1,784 @@
+'use client';
+
+import React, { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import { Html5Qrcode } from 'html5-qrcode';
+import { useStore } from '@/context/StoreContext';
+import { useCart } from '@/context/CartContext';
+import { useAuth } from '@/context/AuthContext';
+import { useToast } from '@/context/ToastContext';
+import { supabase } from '@/lib/supabase';
+import { AuthModal } from '@/components/ui/AuthModal';
+import {
+  Camera,
+  CameraOff,
+  ScanBarcode,
+  Search,
+  ShoppingCart,
+  Save,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  ArrowLeft,
+  Sparkles,
+  ImagePlus,
+} from 'lucide-react';
+import type { BarcodeLookupResult } from '@/app/api/barcode/[code]/route';
+
+export default function BarcodeScannerPage() {
+  const { categories, products } = useStore();
+  const { addToCart } = useCart();
+  const { user } = useAuth();
+  const { showToast } = useToast();
+
+  const scannerRef = useRef<Html5Qrcode | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const priceInputRef = useRef<HTMLInputElement | null>(null);
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanTimedOut, setScanTimedOut] = useState(false);
+  const [isDecodingPhoto, setIsDecodingPhoto] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [manualCode, setManualCode] = useState('');
+  const [isLookingUp, setIsLookingUp] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [result, setResult] = useState<BarcodeLookupResult | null>(null);
+
+  // Editable form state populated from barcode lookup
+  const [name, setName] = useState('');
+  const [unit, setUnit] = useState('1 pack');
+  const [categoryId, setCategoryId] = useState('cat_daily_groceries');
+  const [price, setPrice] = useState('');
+  const [mrp, setMrp] = useState('');
+  const [stock, setStock] = useState('25');
+  const [imageUrl, setImageUrl] = useState('');
+  const [description, setDescription] = useState('');
+
+  const stopCamera = async () => {
+    try {
+      if (scannerRef.current && scannerRef.current.isScanning) {
+        await scannerRef.current.stop();
+      }
+    } catch {
+      // ignore stop errors
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      stopCamera();
+    };
+  }, []);
+
+  const lookupBarcode = async (code: string) => {
+    const clean = code.trim();
+    if (!clean) return;
+    setManualCode(clean);
+    setIsLookingUp(true);
+    setResult(null);
+
+    try {
+      const res = await fetch(`/api/barcode/${encodeURIComponent(clean)}`);
+      const data: BarcodeLookupResult = await res.json();
+      setResult(data);
+
+      setName(data.name || '');
+      setUnit(data.unit || '1 pack');
+      setPrice(data.price ? String(data.price) : '');
+      setMrp(data.mrp ? String(data.mrp) : '');
+      setImageUrl(data.imageUrl || '');
+      setDescription(data.description || `Barcode: ${clean}`);
+
+      if (data.source === 'store' && data.categoryHint) {
+        setCategoryId(data.categoryHint);
+      } else if (data.categoryHint.toLowerCase().includes('soap') || data.categoryHint.toLowerCase().includes('bath')) {
+        setCategoryId('cat_bath_soap');
+      } else if (data.categoryHint.toLowerCase().includes('tooth') || data.categoryHint.toLowerCase().includes('oral')) {
+        setCategoryId('cat_oral_care');
+      } else if (data.categoryHint.toLowerCase().includes('snack') || data.categoryHint.toLowerCase().includes('biscuit')) {
+        setCategoryId('cat_snacks');
+      } else if (data.categoryHint.toLowerCase().includes('dairy') || data.categoryHint.toLowerCase().includes('milk')) {
+        setCategoryId('cat_dairy');
+      } else {
+        setCategoryId('cat_daily_groceries');
+      }
+
+      if (data.found && data.price) {
+        showToast(`Detected: ${data.name} (₹${data.price})`, 'success');
+      } else if (data.found) {
+        showToast(`Detected "${data.name}" — please enter the selling price.`, 'info');
+        setTimeout(() => priceInputRef.current?.focus(), 100);
+      } else {
+        showToast('Not found in public APIs — enter product name and price below.', 'info');
+        setTimeout(() => nameInputRef.current?.focus(), 100);
+      }
+    } catch {
+      showToast('Failed to look up barcode. Check your internet connection.', 'error');
+    } finally {
+      setIsLookingUp(false);
+    }
+  };
+
+  const getScanner = () => {
+    if (!scannerRef.current) {
+      scannerRef.current = new Html5Qrcode('barcode-reader', {
+        verbose: false,
+        experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+      });
+    }
+    return scannerRef.current;
+  };
+
+  const openManualProductForm = (prefillCode?: string) => {
+    const fallbackCode = prefillCode?.trim() || manualCode.trim() || `DK-${Date.now().toString().slice(-6)}`;
+    setManualCode(fallbackCode);
+    setResult({
+      found: false,
+      source: 'none',
+      barcode: fallbackCode,
+      name: '',
+      brand: '',
+      unit: '1 pack',
+      categoryHint: '',
+      description: `Barcode: ${fallbackCode}`,
+      imageUrl: '',
+      price: null,
+      mrp: null,
+    });
+    setName('');
+    setPrice('');
+    setMrp('');
+    setImageUrl('');
+    setDescription(`Barcode: ${fallbackCode}`);
+    setTimeout(() => nameInputRef.current?.focus(), 100);
+  };
+
+  const captureLiveVideoFrame = async () => {
+    const video = document.querySelector('#barcode-reader video') as HTMLVideoElement | null;
+    if (!video || video.readyState < 2) {
+      openManualProductForm();
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth || 1280;
+    canvas.height = video.videoHeight || 720;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      openManualProductForm();
+      return;
+    }
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/jpeg', 0.95));
+    if (!blob) {
+      openManualProductForm();
+      return;
+    }
+    setIsDecodingPhoto(true);
+    try {
+      const frameFile = new File([blob], 'live-frame.jpg', { type: 'image/jpeg' });
+      const decoded = await decodeWithCanvasPasses(frameFile);
+      if (decoded) {
+        await stopCamera();
+        await lookupBarcode(decoded);
+      } else {
+        await stopCamera();
+        showToast('Could not read bars from camera frame — enter product code, name & price below.', 'info');
+        openManualProductForm();
+      }
+    } finally {
+      setIsDecodingPhoto(false);
+    }
+  };
+
+  const startCamera = async () => {
+    setCameraError(null);
+    setScanTimedOut(false);
+    if (
+      typeof window !== 'undefined' &&
+      !window.isSecureContext &&
+      window.location.hostname !== 'localhost' &&
+      window.location.hostname !== '127.0.0.1'
+    ) {
+      setCameraError(
+        'Live video stream requires HTTPS (or Chrome flag enabled). Use "Take Photo of Barcode" right below—it opens your phone camera directly over Wi-Fi!'
+      );
+      return;
+    }
+
+    try {
+      const scanner = getScanner();
+      setIsScanning(true);
+      setTimeout(() => {
+        setScanTimedOut(true);
+      }, 6000);
+
+      let cameraConfig: string | MediaTrackConstraints = { facingMode: 'environment' };
+      try {
+        const cameras = await Html5Qrcode.getCameras();
+        if (cameras && cameras.length > 0) {
+          const backCam = cameras.find(c => /back|rear|environment/i.test(c.label));
+          cameraConfig = backCam ? backCam.id : cameras[0].id;
+        }
+      } catch {
+        // Fallback to facingMode constraint
+      }
+
+      await scanner.start(
+        cameraConfig,
+        {
+          fps: 12,
+          aspectRatio: 1.5,
+          videoConstraints: {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+        },
+        async decodedText => {
+          await stopCamera();
+          await lookupBarcode(decodedText);
+        },
+        () => {
+          // ignore per-frame scan misses
+        }
+      );
+    } catch (err: any) {
+      setIsScanning(false);
+      setCameraError(
+        err?.message ||
+          'Could not access live camera. Allow camera permission or use "Take Photo of Barcode" below.'
+      );
+    }
+  };
+
+  const decodeWithCanvasPasses = async (file: File): Promise<string | null> => {
+    const scanner = getScanner();
+
+    // Pass 1: Native browser BarcodeDetector (much better on angled/glare photos)
+    if (typeof window !== 'undefined' && 'BarcodeDetector' in window) {
+      try {
+        const Detector = (window as unknown as {
+          BarcodeDetector: new (opts?: { formats: string[] }) => {
+            detect: (img: ImageBitmap) => Promise<Array<{ rawValue?: string }>>;
+          };
+        }).BarcodeDetector;
+        const detector = new Detector({
+          formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'qr_code'],
+        });
+        const bitmap = await createImageBitmap(file);
+        const found = await detector.detect(bitmap);
+        bitmap.close();
+        const val = found.find(f => f.rawValue)?.rawValue;
+        if (val) return val;
+      } catch {
+        // Fallback to html5-qrcode canvas passes
+      }
+    }
+
+    // Pass 2: Direct html5-qrcode file scan
+    try {
+      const direct = await scanner.scanFile(file, false);
+      if (direct) return direct;
+    } catch {
+      // Continue to contrast/crop passes
+    }
+
+    // Pass 3: Offscreen canvas resize + high-contrast + center crop passes
+    const imgUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new window.Image();
+        el.onload = () => resolve(el);
+        el.onerror = reject;
+        el.src = imgUrl;
+      });
+
+      const crops = [
+        { sx: 0, sy: 0, sw: img.width, sh: img.height, contrast: 1.4 },
+        { sx: img.width * 0.15, sy: img.height * 0.25, sw: img.width * 0.7, sh: img.height * 0.5, contrast: 1.7 },
+        { sx: img.width * 0.1, sy: img.height * 0.35, sw: img.width * 0.8, sh: img.height * 0.4, contrast: 2.0 },
+      ];
+
+      for (const c of crops) {
+        const canvas = document.createElement('canvas');
+        const targetW = Math.min(1200, Math.max(600, Math.round(c.sw)));
+        const targetH = Math.round((c.sh / c.sw) * targetW);
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) continue;
+
+        ctx.filter = `grayscale(100%) contrast(${c.contrast})`;
+        ctx.drawImage(img, c.sx, c.sy, c.sw, c.sh, 0, 0, targetW, targetH);
+
+        const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/jpeg', 0.95));
+        if (!blob) continue;
+        const processedFile = new File([blob], 'crop.jpg', { type: 'image/jpeg' });
+
+        try {
+          const decoded = await scanner.scanFile(processedFile, false);
+          if (decoded) return decoded;
+        } catch {
+          // Try next crop
+        }
+      }
+    } finally {
+      URL.revokeObjectURL(imgUrl);
+    }
+
+    return null;
+  };
+
+  const handlePhotoScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCameraError(null);
+    setIsDecodingPhoto(true);
+    try {
+      await stopCamera();
+      const decodedText = await decodeWithCanvasPasses(file);
+      if (decodedText) {
+        await lookupBarcode(decodedText);
+      } else {
+        showToast(
+          'Could not read a barcode/QR from that photo. Crop closer to the black bars or type the barcode number.',
+          'error'
+        );
+      }
+    } finally {
+      setIsDecodingPhoto(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleSaveToStore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!result?.barcode && !manualCode.trim()) {
+      showToast('Scan or enter a barcode first.', 'error');
+      return;
+    }
+    if (!user || !supabase) {
+      showToast('Please sign in first to save products to the database.', 'info');
+      setIsAuthOpen(true);
+      return;
+    }
+    if (!name.trim() || !price || Number(price) <= 0) {
+      showToast('Please enter a product name and selling price (₹).', 'error');
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        setIsAuthOpen(true);
+        setIsSaving(false);
+        return;
+      }
+
+      const res = await fetch('/api/barcode/save', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          barcode: result?.barcode || manualCode.trim(),
+          name: name.trim(),
+          category_id: categoryId,
+          unit: unit.trim() || '1 pack',
+          price: Number(price),
+          compare_at_price: mrp ? Number(mrp) : null,
+          stock_quantity: Number(stock) || 25,
+          image_url: imageUrl.trim(),
+          description: description.trim(),
+        }),
+      });
+
+      const payload = await res.json();
+      if (!res.ok) {
+        showToast(payload.error || 'Could not save product.', 'error');
+      } else {
+        showToast(`Saved "${name}" to Desi Kirana database!`, 'success');
+      }
+    } catch {
+      showToast('Network error while saving product.', 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const matchingStoreProduct = result?.storeProductId
+    ? products.find(p => p.id === result.storeProductId)
+    : undefined;
+
+  return (
+    <div className="max-w-4xl mx-auto px-3 sm:px-6 py-5 sm:py-8 space-y-6">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-[#174D24] hover:underline mb-1"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Desi Kirana</span>
+          </Link>
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 flex items-center gap-2">
+            <ScanBarcode className="w-6 h-6 text-[#174D24]" />
+            <span>Barcode &amp; QR Product Scanner</span>
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600">
+            Scan any grocery, soap, toothpaste, or snack barcode to auto-detect name, brand, image, and price.
+          </p>
+        </div>
+      </div>
+
+      {/* Camera & Manual Entry Card */}
+      <div className="bg-white rounded-3xl border border-[#E7E0D3] shadow-sm p-4 sm:p-6 space-y-4">
+        {/* Hidden native camera / photo input (works on HTTP Wi-Fi too!) */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          onChange={handlePhotoScan}
+          className="hidden"
+        />
+
+        {cameraError && (
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>{cameraError}</span>
+          </div>
+        )}
+
+        {/* Camera Preview Box */}
+        <div className="relative rounded-2xl overflow-hidden bg-slate-950 min-h-[240px] flex flex-col items-center justify-center">
+          <div id="barcode-reader" className="w-full" />
+          {!isScanning && (
+            <div className="p-6 text-center space-y-3">
+              <div className="w-14 h-14 rounded-2xl bg-[#174D24] text-[#FACC15] flex items-center justify-center mx-auto">
+                <Camera className="w-7 h-7" />
+              </div>
+              <div className="text-sm font-bold text-white">
+                Scan any product barcode or QR code
+              </div>
+              <p className="text-xs text-slate-400 max-w-sm mx-auto">
+                Supports EAN-13, EAN-8, UPC, Code-128, and QR codes.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={startCamera}
+                  className="px-5 py-2.5 bg-[#174D24] hover:bg-[#1D5E2C] text-white rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-md transition-colors"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>Start Live Camera</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isDecodingPhoto}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-5 py-2.5 bg-[#FACC15] hover:bg-yellow-300 text-[#174D24] rounded-full text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 shadow-md transition-colors disabled:opacity-60"
+                >
+                  {isDecodingPhoto ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ImagePlus className="w-4 h-4" />
+                  )}
+                  <span>{isDecodingPhoto ? 'Reading Photo...' : 'Take Photo / Upload'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {isScanning && (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                disabled={isDecodingPhoto}
+                onClick={captureLiveVideoFrame}
+                className="px-5 py-2 bg-[#174D24] hover:bg-[#1D5E2C] text-white rounded-full text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                {isDecodingPhoto ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
+                <span>Capture Frame &amp; Detect</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await stopCamera();
+                  openManualProductForm();
+                }}
+                className="px-5 py-2 bg-[#FACC15] hover:bg-yellow-300 text-[#174D24] rounded-full text-xs font-extrabold inline-flex items-center gap-1.5"
+              >
+                <span>Enter Name &amp; Price Manually</span>
+              </button>
+              <button
+                type="button"
+                onClick={stopCamera}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-full text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <CameraOff className="w-4 h-4" />
+                <span>Stop</span>
+              </button>
+            </div>
+            {scanTimedOut && (
+              <div className="text-center text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5">
+                Barcode not detected yet? Click <strong>Capture Frame &amp; Detect</strong> or{' '}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await stopCamera();
+                    openManualProductForm();
+                  }}
+                  className="underline font-bold text-[#174D24]"
+                >
+                  open Product Name &amp; Price form
+                </button>
+                .
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Manual Barcode Lookup */}
+        <form
+          onSubmit={e => {
+            e.preventDefault();
+            lookupBarcode(manualCode);
+          }}
+          className="flex gap-2 pt-1"
+        >
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={manualCode}
+              onChange={e => setManualCode(e.target.value)}
+              placeholder="Or type / scan barcode number (e.g. 8901058851229)"
+              className="w-full h-11 pl-10 pr-3 rounded-full border border-[#E7E0D3] bg-[#FAF7F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24]"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={isLookingUp || !manualCode.trim()}
+            className="px-5 h-11 bg-[#174D24] hover:bg-[#1D5E2C] text-white rounded-full text-xs sm:text-sm font-bold disabled:opacity-50 inline-flex items-center gap-1.5 shrink-0"
+          >
+            {isLookingUp ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+            <span>Detect</span>
+          </button>
+        </form>
+
+        {/* Quick Test Barcodes */}
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+          <span className="font-semibold">Try sample barcodes:</span>
+          {[
+            { label: 'Maggi Noodles', code: '8901058851229' },
+            { label: 'Parle-G', code: '8901719110016' },
+            { label: 'Nutella', code: '3017620422003' },
+          ].map(sample => (
+            <button
+              key={sample.code}
+              type="button"
+              onClick={() => lookupBarcode(sample.code)}
+              className="px-2.5 py-1 rounded-full bg-[#F3EDE2] hover:bg-[#E8F0DC] text-[#174D24] font-semibold border border-[#E7E0D3] transition-colors"
+            >
+              {sample.label} ({sample.code})
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Detected Product Details & Save Form */}
+      {result && (
+        <form
+          onSubmit={handleSaveToStore}
+          className="bg-white rounded-3xl border border-[#E7E0D3] shadow-sm p-4 sm:p-6 space-y-5 animate-fade-in"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              {result.found && result.price ? (
+                <CheckCircle2 className="w-5 h-5 text-[#174D24]" />
+              ) : (
+                <AlertCircle className="w-5 h-5 text-amber-500" />
+              )}
+              <div>
+                <h2 className="text-base font-black text-slate-900">
+                  {result.found && result.price
+                    ? 'Product & Price Auto-Detected'
+                    : result.found
+                    ? 'Product Detected — Enter Price'
+                    : 'Not Found on APIs — Enter Product Name & Price'}
+                </h2>
+                <div className="text-xs text-slate-500">
+                  Barcode: <span className="font-mono font-bold">{result.barcode}</span> • Source:{' '}
+                  <span className="font-semibold uppercase">
+                    {result.source === 'none' ? 'Manual Entry' : result.source}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {matchingStoreProduct && (
+              <button
+                type="button"
+                onClick={() => {
+                  addToCart(matchingStoreProduct, 1);
+                  showToast(`Added ${matchingStoreProduct.name} to cart`, 'success');
+                }}
+                className="px-4 py-2 bg-[#FACC15] hover:bg-yellow-300 text-[#174D24] rounded-full text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm"
+              >
+                <ShoppingCart className="w-4 h-4" />
+                <span>Add to Cart</span>
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-start">
+            {/* Image Preview */}
+            <div className="sm:col-span-4 flex flex-col items-center gap-2">
+              <div className="w-full aspect-square max-w-[200px] rounded-2xl border border-[#E7E0D3] bg-[#FAF7F0] overflow-hidden flex items-center justify-center">
+                {imageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={imageUrl}
+                    alt={name || 'Scanned product'}
+                    className="w-full h-full object-contain p-2"
+                  />
+                ) : (
+                  <ScanBarcode className="w-12 h-12 text-slate-300" />
+                )}
+              </div>
+            </div>
+
+            {/* Editable Fields */}
+            <div className="sm:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Product Name *
+                </label>
+                <input
+                  ref={nameInputRef}
+                  type="text"
+                  required
+                  value={name}
+                  onChange={e => setName(e.target.value)}
+                  placeholder="e.g. Colgate Strong Teeth 150g"
+                  className={`w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24] ${
+                    !result.found && !name ? 'border-amber-400 bg-amber-50/40' : 'border-[#E7E0D3]'
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Selling Price (₹) *
+                </label>
+                <input
+                  ref={priceInputRef}
+                  type="number"
+                  step="0.01"
+                  required
+                  value={price}
+                  onChange={e => setPrice(e.target.value)}
+                  placeholder="e.g. 95"
+                  className={`w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24] ${
+                    !price ? 'border-amber-400 bg-amber-50/40' : 'border-[#E7E0D3]'
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  MRP (₹)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={mrp}
+                  onChange={e => setMrp(e.target.value)}
+                  placeholder="e.g. 110"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E7E0D3] text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Pack Size / Unit
+                </label>
+                <input
+                  type="text"
+                  value={unit}
+                  onChange={e => setUnit(e.target.value)}
+                  placeholder="e.g. 150g, 1 L, 1 pack"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E7E0D3] text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Category
+                </label>
+                <select
+                  value={categoryId}
+                  onChange={e => setCategoryId(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E7E0D3] bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24]"
+                >
+                  {categories.map(c => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Initial Stock
+                </label>
+                <input
+                  type="number"
+                  value={stock}
+                  onChange={e => setStock(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E7E0D3] text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Image URL
+                </label>
+                <input
+                  type="url"
+                  value={imageUrl}
+                  onChange={e => setImageUrl(e.target.value)}
+                  placeholder="https://..."
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E7E0D3] text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24]"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-end pt-2">
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="px-6 py-3 bg-[#174D24] hover:bg-[#1D5E2C] text-white rounded-full text-sm font-bold inline-flex items-center gap-2 shadow-md disabled:opacity-50"
+            >
+              {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              <span>Save Product to Supabase Store</span>
+            </button>
+          </div>
+        </form>
+      )}
+
+      <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />
+    </div>
+  );
+}
