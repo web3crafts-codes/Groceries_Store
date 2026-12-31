@@ -14,11 +14,15 @@ from PIL import Image
 
 app = FastAPI(title="Groceries Store Backend Worker", version="1.0.0")
 
+allowed_origins = [
+    o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()
+] or ["http://localhost:3000"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=allowed_origins,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type", "x-worker-secret"],
 )
 
 
@@ -45,7 +49,12 @@ def get_keys(plural_env: str, single_env: Optional[str] = None) -> List[str]:
 
 def verify_secret(x_worker_secret: Optional[str]):
     expected = os.getenv("WORKER_SECRET", "").strip()
-    if expected and x_worker_secret != expected:
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="WORKER_SECRET is not configured on the worker (fail-closed).",
+        )
+    if x_worker_secret != expected:
         raise HTTPException(status_code=401, detail="Unauthorized worker request")
 
 

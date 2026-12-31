@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getApiKeys } from '@/lib/apiKeys';
+import { requireAdmin } from '@/lib/requireAdmin';
 
 export interface ImageSearchHit {
   url: string;
@@ -67,6 +68,9 @@ async function searchDuckDuckGoImages(query: string): Promise<ImageSearchHit[]> 
 }
 
 export async function GET(req: Request) {
+  const adminCheck = await requireAdmin(req);
+  if (adminCheck instanceof NextResponse) return adminCheck;
+
   const { searchParams } = new URL(req.url);
   const query = (searchParams.get('q') || '').trim();
 

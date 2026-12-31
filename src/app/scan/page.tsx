@@ -557,6 +557,7 @@ export default function BarcodeScannerPage() {
         recFd.append('file', file);
         const recRes = await fetch('/api/images/recognize', {
           method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
           body: recFd,
         });
         if (recRes.ok) {
@@ -573,7 +574,9 @@ export default function BarcodeScannerPage() {
       // Step 2: Search multiple web images (4-6 options) so user can pick the best
       if (queryName) {
         setIsSearchingImages(true);
-        const searchRes = await fetch(`/api/images/search?q=${encodeURIComponent(queryName)}`);
+        const searchRes = await fetch(`/api/images/search?q=${encodeURIComponent(queryName)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
         setIsSearchingImages(false);
         if (searchRes.ok) {
           const searchData = await searchRes.json();
@@ -699,11 +702,28 @@ export default function BarcodeScannerPage() {
       showToast('Enter a product name first to search images.', 'info');
       return;
     }
+    if (!user || !supabase) {
+      showToast('Please sign in as an Admin to search product images.', 'info');
+      setIsAuthOpen(true);
+      return;
+    }
     setIsSearchingImages(true);
     setWebImages([]);
     try {
-      const res = await fetch(`/api/images/search?q=${encodeURIComponent(q)}`);
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        setIsAuthOpen(true);
+        return;
+      }
+      const res = await fetch(`/api/images/search?q=${encodeURIComponent(q)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Admin access required to search images.', 'error');
+        return;
+      }
       const list = data.images || [];
       setWebImages(list);
       if (list.length === 0) {

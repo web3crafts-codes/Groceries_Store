@@ -1,27 +1,14 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import sharp from 'sharp';
+import { requireAdmin } from '@/lib/requireAdmin';
 
 export async function POST(req: Request) {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const adminCheck = await requireAdmin(req);
+  if (adminCheck instanceof NextResponse) return adminCheck;
 
-  if (!url || !serviceKey || !anonKey) {
-    return NextResponse.json({ error: 'Supabase is not configured.' }, { status: 500 });
-  }
-
-  const authHeader = req.headers.get('authorization') || '';
-  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-  if (!token) {
-    return NextResponse.json({ error: 'Please sign in first to upload product images.' }, { status: 401 });
-  }
-
-  const authClient = createClient(url, anonKey);
-  const { data: userData, error: authError } = await authClient.auth.getUser(token);
-  if (authError || !userData?.user) {
-    return NextResponse.json({ error: 'Invalid or expired session.' }, { status: 401 });
-  }
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
 
   const srv = createClient(url, serviceKey);
 
