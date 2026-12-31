@@ -7,6 +7,32 @@ export interface ImageSearchHit {
   source: string;
 }
 
+async function searchBingImages(query: string): Promise<ImageSearchHit[]> {
+  try {
+    const html = await fetch(
+      `https://www.bing.com/images/search?q=${encodeURIComponent(query)}&form=HDRSC2`,
+      {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        },
+      }
+    ).then(r => r.text());
+
+    const results: ImageSearchHit[] = [];
+    for (const m of html.matchAll(/murl&quot;:&quot;(https:\/\/[^&]+?)&quot;/g)) {
+      const imgUrl = m[1];
+      if (imgUrl && !results.some(r => r.url === imgUrl)) {
+        results.push({ url: imgUrl, title: query, source: 'Bing Images' });
+      }
+      if (results.length >= 6) break;
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
 async function searchDuckDuckGoImages(query: string): Promise<ImageSearchHit[]> {
   try {
     const html = await fetch(
@@ -78,7 +104,18 @@ export async function GET(req: Request) {
     }
   }
 
-  // 2. Free DuckDuckGo Images (India + Global retail packshots)
+  // 2. Bing Images (reliable on Vercel / datacenter IPs)
+  if (hits.length < 6) {
+    const bingHits = await searchBingImages(`${query} product pack`);
+    for (const h of bingHits) {
+      if (!hits.some(existing => existing.url === h.url)) {
+        hits.push(h);
+      }
+      if (hits.length >= 6) break;
+    }
+  }
+
+  // 3. Free DuckDuckGo Images (India + Global retail packshots)
   if (hits.length < 6) {
     const ddgHits = await searchDuckDuckGoImages(`${query} product`);
     for (const h of ddgHits) {

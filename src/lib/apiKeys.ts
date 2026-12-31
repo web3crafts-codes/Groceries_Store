@@ -9,8 +9,8 @@ export function getApiKeys(pluralEnv: string, singleEnv?: string): string[] {
     singleEnv ? process.env[singleEnv] || '' : '',
   ]
     .join(',')
-    .split(',')
-    .map(k => k.trim())
+    .split(/[,\n]+/)
+    .map(k => k.replace(/['"\s]+/g, '').trim())
     .filter(Boolean);
 
   return Array.from(new Set(rawList));

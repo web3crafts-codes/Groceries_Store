@@ -36,16 +36,16 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   return (
     <ToastContext.Provider value={{ showToast }}>
       {children}
-      <div className="fixed bottom-20 md:bottom-5 right-4 left-4 sm:left-auto z-[60] flex flex-col gap-2 max-w-md w-auto sm:w-full pointer-events-none">
+      <div className="fixed bottom-20 md:bottom-5 right-4 left-4 sm:left-auto z-[9999] flex flex-col gap-2 max-w-md w-auto sm:w-full pointer-events-none">
         {toasts.map(toast => (
           <div
             key={toast.id}
-            className={`pointer-events-auto flex items-center justify-between p-4 rounded-xl shadow-xl border text-sm font-medium transition-all duration-300 transform translate-y-0 animate-slide-up ${
+            className={`pointer-events-auto flex items-center justify-between p-4 rounded-2xl shadow-2xl border-2 text-sm font-semibold ${
               toast.type === 'success'
-                ? 'bg-emerald-900/95 text-white border-emerald-700'
+                ? 'bg-[#174D24] text-white border-[#FACC15]/60'
                 : toast.type === 'error'
-                ? 'bg-rose-900/95 text-white border-rose-700'
-                : 'bg-slate-900/95 text-white border-slate-700'
+                ? 'bg-rose-700 text-white border-rose-400'
+                : 'bg-slate-900 text-white border-slate-600'
             }`}
           >
             <div className="flex items-center gap-3">
