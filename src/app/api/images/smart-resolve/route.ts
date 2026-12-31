@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import sharp from 'sharp';
 
 async function findBestWebImage(query: string): Promise<string | null> {
   if (!query || query.length < 2) return null;
@@ -10,7 +11,7 @@ async function findBestWebImage(query: string): Promise<string | null> {
     try {
       const serpRes = await fetch(
         `https://serpapi.com/search.json?engine=google_images&q=${encodeURIComponent(
-          `${query} product pack`
+          `${query} product packshot`
         )}&gl=in&num=4&api_key=${encodeURIComponent(serpKey)}`
       );
       if (serpRes.ok) {
@@ -68,56 +69,64 @@ async function generateWithGemini(
   sampleBuffer: Buffer,
   sampleMime: string,
   productName: string
-): Promise<{ buffer: Buffer; mime: string } | null> {
+): Promise<Buffer | null> {
   const geminiKey = process.env.GEMINI_API_KEY;
   if (!geminiKey) return null;
 
-  try {
-    const prompt = `Using this sample product photo, generate a clean, studio-lit e-commerce product packshot of "${productName || 'this retail product'}" centered on a pure white background, sharp focus, high commercial quality, no extra clutter or hands.`;
+  const prompt = `Extract ONLY the main retail product (${
+    productName || 'the packaged grocery or personal care item'
+  }) from this photo. Completely erase any hands, fingers, table, and background clutter. Generate a high-resolution, studio-lit e-commerce product packshot of this exact product centered upright on a clean, bright white background with soft commercial studio lighting and a subtle contact shadow. Keep the product label and packaging sharp and accurate.`;
 
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp-image-generation:generateContent?key=${encodeURIComponent(
-        geminiKey
-      )}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: prompt },
-                {
-                  inlineData: {
-                    mimeType: sampleMime,
-                    data: sampleBuffer.toString('base64'),
+  const models = [
+    'gemini-2.0-flash-exp-image-generation',
+    'gemini-2.5-flash-image',
+  ];
+
+  for (const model of models) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+          geminiKey
+        )}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: prompt },
+                  {
+                    inlineData: {
+                      mimeType: sampleMime,
+                      data: sampleBuffer.toString('base64'),
+                    },
                   },
-                },
-              ],
+                ],
+              },
+            ],
+            generationConfig: {
+              responseModalities: ['IMAGE', 'TEXT'],
             },
-          ],
-          generationConfig: {
-            responseModalities: ['IMAGE', 'TEXT'],
-          },
-        }),
+          }),
+        }
+      );
+
+      if (!res.ok) continue;
+      const data = await res.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const imgPart = parts.find(
+        (p: { inlineData?: { data?: string } }) => p.inlineData?.data
+      );
+      if (imgPart?.inlineData?.data) {
+        return Buffer.from(imgPart.inlineData.data, 'base64');
       }
-    );
-
-    if (!res.ok) return null;
-    const data = await res.json();
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const imgPart = parts.find(
-      (p: { inlineData?: { data?: string; mimeType?: string } }) => p.inlineData?.data
-    );
-    if (!imgPart?.inlineData?.data) return null;
-
-    return {
-      buffer: Buffer.from(imgPart.inlineData.data, 'base64'),
-      mime: imgPart.inlineData.mimeType || 'image/png',
-    };
-  } catch {
-    return null;
+    } catch {
+      // Try next model
+    }
   }
+
+  return null;
 }
 
 export async function POST(req: Request) {
@@ -145,49 +154,55 @@ export async function POST(req: Request) {
   const file = formData.get('file') as File | null;
   const name = String(formData.get('name') || '').trim();
   const barcode = String(formData.get('barcode') || 'product').trim();
+  const mode = String(formData.get('mode') || 'auto').trim();
 
   if (!file) {
     return NextResponse.json({ error: 'No sample image provided.' }, { status: 400 });
   }
 
   const sampleBuffer = Buffer.from(await file.arrayBuffer());
-  const sampleMime = file.type || 'image/webp';
+  const sampleMime = file.type || 'image/jpeg';
   const safeSlug = barcode.replace(/[^a-zA-Z0-9_-]/g, '') || 'product';
 
-  let finalBuffer: Buffer = sampleBuffer;
-  let finalMime = sampleMime;
-  let ext = sampleMime.includes('webp') ? 'webp' : sampleMime.includes('png') ? 'png' : 'jpg';
+  let rawResultBuffer: Buffer = sampleBuffer;
   let method: 'web' | 'gemini' | 'upload-webp' = 'upload-webp';
 
-  // Step 1: Try to find a clean web product photo
-  const webUrl = await findBestWebImage(name);
-  if (webUrl) {
-    try {
-      const imgRes = await fetch(webUrl);
-      if (imgRes.ok) {
-        const remoteMime = imgRes.headers.get('content-type') || 'image/jpeg';
-        finalBuffer = Buffer.from(await imgRes.arrayBuffer());
-        finalMime = remoteMime;
-        ext = remoteMime.includes('webp') ? 'webp' : remoteMime.includes('png') ? 'png' : 'jpg';
-        method = 'web';
+  // Step 1: Search web first (unless user explicitly requested Gemini background removal)
+  if (mode !== 'gemini-only') {
+    const webUrl = await findBestWebImage(name);
+    if (webUrl) {
+      try {
+        const imgRes = await fetch(webUrl);
+        if (imgRes.ok) {
+          rawResultBuffer = Buffer.from(await imgRes.arrayBuffer());
+          method = 'web';
+        }
+      } catch {
+        // Fall through to Gemini
       }
-    } catch {
-      // Fall through to Gemini
     }
   }
 
-  // Step 2: If no web photo found, try Gemini image generation
+  // Step 2: If no web photo found (or gemini-only), erase background & regenerate with Gemini
   if (method === 'upload-webp') {
     const generated = await generateWithGemini(sampleBuffer, sampleMime, name);
     if (generated) {
-      finalBuffer = generated.buffer;
-      finalMime = generated.mime;
-      ext = generated.mime.includes('webp') ? 'webp' : generated.mime.includes('png') ? 'png' : 'jpg';
+      rawResultBuffer = generated;
       method = 'gemini';
     }
   }
 
-  // Step 3: Store in Supabase Storage `product-images` bucket
+  // Step 3: Final step — convert to crisp 800x800 WebP for fast loading & minimal storage
+  const webpBuffer = await sharp(rawResultBuffer)
+    .rotate()
+    .resize(800, 800, {
+      fit: 'contain',
+      background: { r: 255, g: 255, b: 255, alpha: 1 },
+    })
+    .webp({ quality: 84 })
+    .toBuffer();
+
+  // Step 4: Store in Supabase Storage `product-images` bucket
   const srv = createClient(url, serviceKey);
   const { data: buckets } = await srv.storage.listBuckets();
   if (!buckets?.some(b => b.name === 'product-images')) {
@@ -198,11 +213,11 @@ export async function POST(req: Request) {
     });
   }
 
-  const filePath = `${safeSlug}-${Date.now()}.${ext}`;
+  const filePath = `${safeSlug}-${Date.now()}.webp`;
   const { error: uploadError } = await srv.storage
     .from('product-images')
-    .upload(filePath, finalBuffer, {
-      contentType: finalMime,
+    .upload(filePath, webpBuffer, {
+      contentType: 'image/webp',
       cacheControl: '31536000',
       upsert: true,
     });
@@ -216,7 +231,8 @@ export async function POST(req: Request) {
   return NextResponse.json({
     url: publicData.publicUrl,
     method,
-    bytes: finalBuffer.length,
+    bytes: webpBuffer.length,
+    format: 'webp',
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
   });
 }

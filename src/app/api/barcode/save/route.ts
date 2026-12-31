@@ -32,8 +32,7 @@ export async function POST(req: Request) {
   const mrp = body.compare_at_price ? Number(body.compare_at_price) : null;
   const stockQuantity = Number.isFinite(Number(body.stock_quantity)) ? Number(body.stock_quantity) : 25;
   const imageUrl =
-    String(body.image_url || '').trim() ||
-    'https://images.unsplash.com/photo-1542838132-92c53300491e?w=600&auto=format&fit=crop&q=80';
+    String(body.image_url || '').trim() || '/images/blank-product.svg';
   const description = String(body.description || `${name} (Barcode: ${barcode})`).trim();
 
   if (!barcode || !name || !Number.isFinite(price) || price <= 0) {

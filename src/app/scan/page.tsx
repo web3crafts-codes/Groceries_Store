@@ -24,6 +24,7 @@ import {
   ImagePlus,
   Pencil,
   RotateCcw,
+  Trash2,
 } from 'lucide-react';
 import type { BarcodeLookupResult } from '@/app/api/barcode/[code]/route';
 
@@ -98,6 +99,7 @@ export default function BarcodeScannerPage() {
   const [isDecodingPhoto, setIsDecodingPhoto] = useState(false);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [isSearchingImages, setIsSearchingImages] = useState(false);
+  const [uploadMode, setUploadMode] = useState<'auto' | 'gemini-only'>('auto');
   const [webImages, setWebImages] = useState<Array<{ url: string; title: string; source: string }>>([]);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState('');
@@ -517,11 +519,11 @@ export default function BarcodeScannerPage() {
         return;
       }
 
-      const webpFile = await convertFileToWebp(file);
       const fd = new FormData();
-      fd.append('file', webpFile);
+      fd.append('file', file);
       fd.append('name', name.trim());
       fd.append('barcode', result?.barcode || manualCode.trim() || 'product');
+      fd.append('mode', uploadMode);
 
       const res = await fetch('/api/images/smart-resolve', {
         method: 'POST',
@@ -1001,7 +1003,7 @@ export default function BarcodeScannerPage() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-start">
-            {/* Image Preview + WebP Capture + Web Search */}
+            {/* Image Preview + Reject + AI Remove BG / Web Search */}
             <div className="sm:col-span-4 flex flex-col items-center gap-2.5">
               <input
                 ref={productPhotoInputRef}
@@ -1011,24 +1013,42 @@ export default function BarcodeScannerPage() {
                 onChange={handleProductPhotoUpload}
                 className="hidden"
               />
-              <div className="w-full aspect-square max-w-[200px] rounded-2xl border border-[#E7E0D3] bg-[#FAF7F0] overflow-hidden flex items-center justify-center">
-                {imageUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={imageUrl}
-                    alt={name || 'Scanned product'}
-                    className="w-full h-full object-contain p-2"
-                  />
-                ) : (
-                  <ScanBarcode className="w-12 h-12 text-slate-300" />
+              <div className="relative w-full aspect-square max-w-[200px] rounded-2xl border border-[#E7E0D3] bg-[#FAF7F0] overflow-hidden flex items-center justify-center">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={imageUrl || '/images/blank-product.svg'}
+                  alt={name || 'Blank product placeholder'}
+                  className="w-full h-full object-contain p-2"
+                />
+                {imageUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImageUrl('');
+                      showToast('Image rejected — snap your own photo or save with blank default.', 'info');
+                    }}
+                    title="Reject this image"
+                    className="absolute top-2 right-2 p-1.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white shadow-md transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
                 )}
               </div>
+
+              {!imageUrl && (
+                <div className="text-[10px] text-slate-500 text-center">
+                  Blank default — snap a photo or search web
+                </div>
+              )}
 
               <div className="flex flex-col gap-1.5 w-full max-w-[200px]">
                 <button
                   type="button"
                   disabled={isUploadingImage}
-                  onClick={() => productPhotoInputRef.current?.click()}
+                  onClick={() => {
+                    setUploadMode('auto');
+                    productPhotoInputRef.current?.click();
+                  }}
                   className="w-full py-2 px-3 bg-[#174D24] hover:bg-[#1D5E2C] text-white rounded-full text-[11px] font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
                 >
                   {isUploadingImage ? (
@@ -1036,7 +1056,20 @@ export default function BarcodeScannerPage() {
                   ) : (
                     <ImagePlus className="w-3.5 h-3.5" />
                   )}
-                  <span>{isUploadingImage ? 'Finding / Generating...' : 'Snap Sample (Auto Web / Gemini)'}</span>
+                  <span>{isUploadingImage ? 'Processing WebP...' : 'Snap Sample (Auto Web / AI)'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isUploadingImage}
+                  onClick={() => {
+                    setUploadMode('gemini-only');
+                    productPhotoInputRef.current?.click();
+                  }}
+                  className="w-full py-2 px-3 bg-[#E8F0DC] hover:bg-[#d7e5c4] text-[#174D24] border border-[#174D24]/25 rounded-full text-[11px] font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>AI Remove BG (Gemini)</span>
                 </button>
 
                 <button

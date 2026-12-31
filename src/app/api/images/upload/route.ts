@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import sharp from 'sharp';
 
 export async function POST(req: Request) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -89,11 +90,21 @@ export async function POST(req: Request) {
     }
   }
 
-  const filePath = `${safeSlug}-${Date.now()}.${ext}`;
+  // Always convert final image to 800x800 WebP for fast e-commerce loading
+  const webpBuffer = await sharp(fileBuffer)
+    .rotate()
+    .resize(800, 800, {
+      fit: 'contain',
+      background: { r: 255, g: 255, b: 255, alpha: 1 },
+    })
+    .webp({ quality: 84 })
+    .toBuffer();
+
+  const filePath = `${safeSlug}-${Date.now()}.webp`;
   const { error: uploadError } = await srv.storage
     .from('product-images')
-    .upload(filePath, fileBuffer, {
-      contentType: uploadMime,
+    .upload(filePath, webpBuffer, {
+      contentType: 'image/webp',
       cacheControl: '31536000',
       upsert: true,
     });
@@ -106,7 +117,7 @@ export async function POST(req: Request) {
 
   return NextResponse.json({
     url: publicData.publicUrl,
-    bytes: fileBuffer.length,
-    format: ext,
+    bytes: webpBuffer.length,
+    format: 'webp',
   });
 }
