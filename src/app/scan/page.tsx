@@ -515,6 +515,7 @@ export default function BarcodeScannerPage() {
     setIsUploadingImage(true);
     setPendingRawFile(null);
     setStudioFailReason(null);
+
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       const token = sessionData.session?.access_token;
@@ -523,11 +524,75 @@ export default function BarcodeScannerPage() {
         return;
       }
 
+      // If user clicked "AI Remove BG" directly, go straight to studio cutout/generation
+      if (uploadMode === 'gemini-only') {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('name', name.trim());
+        fd.append('barcode', result?.barcode || manualCode.trim() || 'product');
+        fd.append('mode', 'gemini-only');
+
+        const res = await fetch('/api/images/smart-resolve', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: fd,
+        });
+        const data = await res.json();
+        if (!res.ok || !data.processed) {
+          setPendingRawFile(file);
+          setStudioFailReason(data.error || 'Could not generate a studio packshot.');
+          showToast('Studio processing failed — choose whether to use your original photo.', 'info');
+        } else {
+          setImageUrl(data.url);
+          const kb = Math.round((data.bytes || 0) / 1024);
+          showToast(`Generated studio packshot (${kb} KB WebP) & saved!`, 'success');
+        }
+        return;
+      }
+
+      // Step 1: Recognize product name/unit from the snap if not already filled
+      let queryName = name.trim();
+      if (!queryName) {
+        const recFd = new FormData();
+        recFd.append('file', file);
+        const recRes = await fetch('/api/images/recognize', {
+          method: 'POST',
+          body: recFd,
+        });
+        if (recRes.ok) {
+          const rec = await recRes.json();
+          if (rec.recognized && rec.name) {
+            queryName = rec.searchQuery || rec.name;
+            setName(rec.name);
+            if (rec.unit && unit === '1 pack') setUnit(rec.unit);
+            showToast(`Recognized: ${rec.name} — finding web images...`, 'success');
+          }
+        }
+      }
+
+      // Step 2: Search multiple web images (4-6 options) so user can pick the best
+      if (queryName) {
+        setIsSearchingImages(true);
+        const searchRes = await fetch(`/api/images/search?q=${encodeURIComponent(queryName)}`);
+        setIsSearchingImages(false);
+        if (searchRes.ok) {
+          const searchData = await searchRes.json();
+          const list = searchData.images || [];
+          if (list.length > 0) {
+            setWebImages(list);
+            setPendingRawFile(file);
+            showToast(`Found ${list.length} product images! Tap one to save as WebP, or generate studio AI.`, 'success');
+            return;
+          }
+        }
+      }
+
+      // Step 3: If no web images found, try studio cutout/generation
       const fd = new FormData();
       fd.append('file', file);
-      fd.append('name', name.trim());
+      fd.append('name', queryName);
       fd.append('barcode', result?.barcode || manualCode.trim() || 'product');
-      fd.append('mode', uploadMode);
+      fd.append('mode', 'gemini-only');
 
       const res = await fetch('/api/images/smart-resolve', {
         method: 'POST',
@@ -536,28 +601,20 @@ export default function BarcodeScannerPage() {
       });
       const data = await res.json();
       if (!res.ok || !data.processed) {
-        if (data.canUseOriginal) {
-          setPendingRawFile(file);
-          setStudioFailReason(data.error || 'Could not generate a studio packshot.');
-          showToast('Studio processing failed — choose whether to use your original photo.', 'info');
-        } else {
-          showToast(data.error || 'Failed to process product image.', 'error');
-        }
+        setPendingRawFile(file);
+        setStudioFailReason(data.error || 'No web images found and studio generation failed.');
+        showToast('Choose whether to use your original photo directly.', 'info');
       } else {
         setImageUrl(data.url);
         const kb = Math.round((data.bytes || 0) / 1024);
-        if (data.method === 'web') {
-          showToast(`Found clean web photo (${kb} KB WebP) & saved to Supabase!`, 'success');
-        } else if (data.method === 'gemini') {
-          showToast(`Generated studio packshot with Gemini (${kb} KB WebP) & saved!`, 'success');
-        }
+        showToast(`Generated studio packshot (${kb} KB WebP) & saved!`, 'success');
       }
     } catch {
       setPendingRawFile(file);
-      setStudioFailReason('Network error while contacting studio processor.');
-      showToast('Studio processing failed — choose whether to use your original photo.', 'error');
+      setStudioFailReason('Network error while processing sample photo.');
     } finally {
       setIsUploadingImage(false);
+      setIsSearchingImages(false);
       if (productPhotoInputRef.current) productPhotoInputRef.current.value = '';
     }
   };
@@ -1133,7 +1190,7 @@ export default function BarcodeScannerPage() {
                   ) : (
                     <ImagePlus className="w-3.5 h-3.5" />
                   )}
-                  <span>{isUploadingImage ? 'Processing WebP...' : 'Snap Sample (Auto Web / AI)'}</span>
+                  <span>{isUploadingImage ? 'Recognizing & Searching...' : 'Snap Sample (Recognize + Web)'}</span>
                 </button>
 
                 <button

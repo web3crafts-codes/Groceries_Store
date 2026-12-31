@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { getApiKeys } from '@/lib/apiKeys';
 
 export interface ImageSearchHit {
   url: string;
@@ -49,9 +50,9 @@ export async function GET(req: Request) {
 
   const hits: ImageSearchHit[] = [];
 
-  // 1. Optional SerpAPI Google Images (if SERPAPI_KEY is configured)
-  const serpKey = process.env.SERPAPI_KEY;
-  if (serpKey) {
+  // 1. Optional SerpAPI Google Images (rotates through SERPAPI_KEYS / SERPAPI_KEY)
+  const serpKeys = getApiKeys('SERPAPI_KEYS', 'SERPAPI_KEY');
+  for (const serpKey of serpKeys) {
     try {
       const serpRes = await fetch(
         `https://serpapi.com/search.json?engine=google_images&q=${encodeURIComponent(
@@ -70,9 +71,10 @@ export async function GET(req: Request) {
           }
           if (hits.length >= 6) break;
         }
+        if (hits.length > 0) break;
       }
     } catch {
-      // Fallback
+      // Try next SerpAPI key
     }
   }
 

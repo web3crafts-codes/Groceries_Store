@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import sharp from 'sharp';
+import { getApiKeys } from '@/lib/apiKeys';
 
 async function findBestWebImage(query: string): Promise<string | null> {
   if (!query || query.length < 2) return null;
@@ -67,8 +68,8 @@ async function generateWithGemini(
   sampleMime: string,
   productName: string
 ): Promise<{ buffer: Buffer | null; error?: string }> {
-  const geminiKey = process.env.GEMINI_API_KEY;
-  if (!geminiKey) {
+  const geminiKeys = getApiKeys('GEMINI_API_KEYS', 'GEMINI_API_KEY');
+  if (geminiKeys.length === 0) {
     return { buffer: null, error: 'GEMINI_API_KEY is not configured on the server.' };
   }
 
@@ -76,60 +77,62 @@ async function generateWithGemini(
     productName || 'the packaged grocery or personal care item'
   }) from this photo. Completely erase any hands, fingers, desk, table, and background clutter. Render a crisp, high-resolution, studio-lit e-commerce 3D packshot of this exact product standing upright at a slight 3/4 angle on a pure white background with a soft natural contact shadow underneath, keeping every label, logo, and text sharp and accurate.`;
 
-  const models = ['gemini-2.5-flash-image', 'gemini-2.0-flash-exp-image-generation'];
+  const models = ['gemini-2.5-flash-image'];
   let lastError = 'Gemini could not generate a studio image.';
 
-  for (const model of models) {
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
-          geminiKey
-        )}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { text: prompt },
-                  {
-                    inlineData: {
-                      mimeType: sampleMime,
-                      data: sampleBuffer.toString('base64'),
+  for (const geminiKey of geminiKeys) {
+    for (const model of models) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+            geminiKey
+          )}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    { text: prompt },
+                    {
+                      inlineData: {
+                        mimeType: sampleMime,
+                        data: sampleBuffer.toString('base64'),
+                      },
                     },
-                  },
-                ],
+                  ],
+                },
+              ],
+              generationConfig: {
+                responseModalities: ['IMAGE', 'TEXT'],
               },
-            ],
-            generationConfig: {
-              responseModalities: ['IMAGE', 'TEXT'],
-            },
-          }),
-        }
-      );
+            }),
+          }
+        );
 
-      if (!res.ok) {
-        const errData = await res.json().catch(() => null);
-        const msg = errData?.error?.message || `HTTP ${res.status}`;
-        if (res.status === 429) {
-          lastError = 'Gemini API quota exceeded (429). Check billing/quota in Google AI Studio.';
-          break;
+        if (!res.ok) {
+          const errData = await res.json().catch(() => null);
+          const msg = errData?.error?.message || `HTTP ${res.status}`;
+          if (res.status === 429) {
+            lastError = 'All Gemini API keys hit quota (429).';
+            break; // Rotate to next Gemini key
+          }
+          lastError = `${model}: ${msg}`;
+          continue;
         }
-        lastError = `${model}: ${msg}`;
-        continue;
-      }
 
-      const data = await res.json();
-      const parts = data?.candidates?.[0]?.content?.parts || [];
-      const imgPart = parts.find(
-        (p: { inlineData?: { data?: string } }) => p.inlineData?.data
-      );
-      if (imgPart?.inlineData?.data) {
-        return { buffer: Buffer.from(imgPart.inlineData.data, 'base64') };
+        const data = await res.json();
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const imgPart = parts.find(
+          (p: { inlineData?: { data?: string } }) => p.inlineData?.data
+        );
+        if (imgPart?.inlineData?.data) {
+          return { buffer: Buffer.from(imgPart.inlineData.data, 'base64') };
+        }
+      } catch (err: unknown) {
+        lastError = err instanceof Error ? err.message : 'Gemini request failed.';
       }
-    } catch (err: unknown) {
-      lastError = err instanceof Error ? err.message : 'Gemini request failed.';
     }
   }
 
@@ -137,45 +140,47 @@ async function generateWithGemini(
 }
 
 async function removeBgWithHuggingFace(sampleBuffer: Buffer): Promise<Buffer | null> {
-  const hfToken = process.env.HF_TOKEN;
-  if (!hfToken) return null;
-  try {
-    const res = await fetch(
-      'https://router.huggingface.co/hf-inference/models/briaai/RMBG-1.4',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${hfToken}`,
-          'Content-Type': 'application/octet-stream',
-        },
-        body: new Uint8Array(sampleBuffer),
-      }
-    );
-    if (!res.ok) return null;
-    return Buffer.from(await res.arrayBuffer());
-  } catch {
-    return null;
+  const hfTokens = getApiKeys('HF_TOKENS', 'HF_TOKEN');
+  for (const hfToken of hfTokens) {
+    try {
+      const res = await fetch(
+        'https://router.huggingface.co/hf-inference/models/briaai/RMBG-1.4',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${hfToken}`,
+            'Content-Type': 'application/octet-stream',
+          },
+          body: new Uint8Array(sampleBuffer),
+        }
+      );
+      if (res.ok) return Buffer.from(await res.arrayBuffer());
+    } catch {
+      // Try next HF token
+    }
   }
+  return null;
 }
 
 async function removeBgWithRemoveBg(sampleBuffer: Buffer): Promise<Buffer | null> {
-  const key = process.env.REMOVEBG_API_KEY;
-  if (!key) return null;
-  try {
-    const fd = new FormData();
-    fd.append('image_file', new Blob([new Uint8Array(sampleBuffer)]), 'product.jpg');
-    fd.append('size', 'auto');
-    fd.append('bg_color', 'ffffff');
-    const res = await fetch('https://api.remove.bg/v1.0/removebg', {
-      method: 'POST',
-      headers: { 'X-Api-Key': key },
-      body: fd,
-    });
-    if (!res.ok) return null;
-    return Buffer.from(await res.arrayBuffer());
-  } catch {
-    return null;
+  const keys = getApiKeys('REMOVEBG_API_KEYS', 'REMOVEBG_API_KEY');
+  for (const key of keys) {
+    try {
+      const fd = new FormData();
+      fd.append('image_file', new Blob([new Uint8Array(sampleBuffer)]), 'product.jpg');
+      fd.append('size', 'auto');
+      fd.append('bg_color', 'ffffff');
+      const res = await fetch('https://api.remove.bg/v1.0/removebg', {
+        method: 'POST',
+        headers: { 'X-Api-Key': key },
+        body: fd,
+      });
+      if (res.ok) return Buffer.from(await res.arrayBuffer());
+    } catch {
+      // Try next Remove.bg key
+    }
   }
+  return null;
 }
 
 export async function POST(req: Request) {
