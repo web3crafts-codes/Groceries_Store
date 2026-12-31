@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
 export interface BarcodeLookupResult {
   found: boolean;
   source: 'store' | 'openfoodfacts' | 'openbeautyfacts' | 'upcitemdb' | 'none';
@@ -83,22 +86,25 @@ export async function GET(
         .maybeSingle();
 
       if (existing) {
-        return NextResponse.json({
-          found: true,
-          source: 'store',
-          barcode: code,
-          name: existing.name,
-          brand: 'Store Inventory',
-          unit: existing.unit || '1 unit',
-          categoryHint: existing.category_id || 'cat_daily_groceries',
-          description: existing.description || '',
-          imageUrl: existing.image_url || '',
-          price: Number(existing.price),
-          mrp: existing.compare_at_price ? Number(existing.compare_at_price) : Number(existing.price),
-          stockQuantity: Number(existing.stock_quantity ?? 25),
-          storeProductId: existing.id,
-          storeSlug: existing.slug,
-        } satisfies BarcodeLookupResult);
+        return NextResponse.json(
+          {
+            found: true,
+            source: 'store',
+            barcode: code,
+            name: existing.name,
+            brand: 'Store Inventory',
+            unit: existing.unit || '1 unit',
+            categoryHint: existing.category_id || 'cat_daily_groceries',
+            description: existing.description || '',
+            imageUrl: existing.image_url || '',
+            price: Number(existing.price),
+            mrp: existing.compare_at_price ? Number(existing.compare_at_price) : Number(existing.price),
+            stockQuantity: Number(existing.stock_quantity ?? 25),
+            storeProductId: existing.id,
+            storeSlug: existing.slug,
+          } satisfies BarcodeLookupResult,
+          { headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0' } }
+        );
       }
     }
   } catch {

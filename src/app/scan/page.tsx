@@ -164,7 +164,9 @@ export default function BarcodeScannerPage() {
     setWebImages([]);
 
     try {
-      const res = await fetch(`/api/barcode/${encodeURIComponent(clean)}`);
+      const res = await fetch(`/api/barcode/${encodeURIComponent(clean)}?t=${Date.now()}`, {
+        cache: 'no-store',
+      });
       const data: BarcodeLookupResult = await res.json();
       setResult(data);
 
