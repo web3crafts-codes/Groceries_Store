@@ -1160,29 +1160,29 @@ export default function BarcodeScannerPage() {
                   ) : (
                     <Search className="w-3.5 h-3.5" />
                   )}
-                  <span>{isSearchingImages ? 'Searching...' : 'Find Web Image'}</span>
+                  <span>{isSearchingImages ? 'Searching...' : 'Find Web Images (4-6 Options)'}</span>
                 </button>
               </div>
 
               {webImages.length > 0 && (
-                <div className="w-full max-w-[220px] bg-[#FAF7F0] p-2 rounded-2xl border border-[#E7E0D3] space-y-1.5">
-                  <div className="text-[10px] font-bold text-slate-600 text-center">
-                    Tap an image to use &amp; save:
+                <div className="w-full max-w-[260px] bg-[#FAF7F0] p-2.5 rounded-2xl border border-[#E7E0D3] space-y-2">
+                  <div className="text-[11px] font-bold text-[#174D24] text-center">
+                    Pick the best product photo (saves as WebP):
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-3 gap-2">
                     {webImages.slice(0, 6).map((img, i) => (
                       <button
                         key={i}
                         type="button"
                         onClick={() => handlePickWebImage(img.url)}
-                        className="aspect-square rounded-lg bg-white border border-[#E7E0D3] hover:border-[#174D24] overflow-hidden p-0.5"
+                        className="group relative aspect-square rounded-xl bg-white border border-[#E7E0D3] hover:border-[#174D24] overflow-hidden p-1 shadow-xs"
                         title={`${img.title} (${img.source})`}
                       >
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           src={img.url}
                           alt={img.title}
-                          className="w-full h-full object-contain"
+                          className="w-full h-full object-contain group-hover:scale-105 transition-transform"
                         />
                       </button>
                     ))}

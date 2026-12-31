@@ -6,6 +6,39 @@ export interface ImageSearchHit {
   source: string;
 }
 
+async function searchDuckDuckGoImages(query: string): Promise<ImageSearchHit[]> {
+  try {
+    const html = await fetch(
+      `https://duckduckgo.com/?q=${encodeURIComponent(query)}&iax=images&ia=images`,
+      { headers: { 'User-Agent': 'Mozilla/5.0' } }
+    ).then(r => r.text());
+    const match = html.match(/vqd=([^&"']+)/);
+    if (!match?.[1]) return [];
+
+    const data = await fetch(
+      `https://duckduckgo.com/i.js?l=in-en&o=json&q=${encodeURIComponent(
+        query
+      )}&vqd=${encodeURIComponent(match[1])}&f=,,,&p=1`,
+      { headers: { 'User-Agent': 'Mozilla/5.0' } }
+    ).then(r => r.json());
+
+    const results: ImageSearchHit[] = [];
+    for (const item of data.results || []) {
+      if (item.image && String(item.image).startsWith('https://')) {
+        results.push({
+          url: item.image,
+          title: item.title || query,
+          source: 'Web Search',
+        });
+      }
+      if (results.length >= 6) break;
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const query = (searchParams.get('q') || '').trim();
@@ -39,17 +72,28 @@ export async function GET(req: Request) {
         }
       }
     } catch {
-      // Fallback to Open Food Facts / Open Beauty Facts
+      // Fallback
     }
   }
 
-  // 2. Open Food Facts search
+  // 2. Free DuckDuckGo Images (India + Global retail packshots)
+  if (hits.length < 6) {
+    const ddgHits = await searchDuckDuckGoImages(`${query} product`);
+    for (const h of ddgHits) {
+      if (!hits.some(existing => existing.url === h.url)) {
+        hits.push(h);
+      }
+      if (hits.length >= 6) break;
+    }
+  }
+
+  // 3. Open Food Facts search
   if (hits.length < 6) {
     try {
       const offRes = await fetch(
         `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
           query
-        )}&search_simple=1&action=process&json=1&page_size=8`
+        )}&search_simple=1&action=process&json=1&page_size=6`
       );
       if (offRes.ok) {
         const offData = await offRes.json();
@@ -62,7 +106,7 @@ export async function GET(req: Request) {
               source: 'Open Food Facts',
             });
           }
-          if (hits.length >= 8) break;
+          if (hits.length >= 6) break;
         }
       }
     } catch {
@@ -70,8 +114,8 @@ export async function GET(req: Request) {
     }
   }
 
-  // 3. Open Beauty Facts search (soaps, toothpaste, shampoo)
-  if (hits.length < 8) {
+  // 4. Open Beauty Facts search (soaps, toothpaste, shampoo)
+  if (hits.length < 6) {
     try {
       const obfRes = await fetch(
         `https://world.openbeautyfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
@@ -89,7 +133,7 @@ export async function GET(req: Request) {
               source: 'Open Beauty Facts',
             });
           }
-          if (hits.length >= 8) break;
+          if (hits.length >= 6) break;
         }
       }
     } catch {
@@ -97,5 +141,5 @@ export async function GET(req: Request) {
     }
   }
 
-  return NextResponse.json({ images: hits });
+  return NextResponse.json({ images: hits.slice(0, 6) });
 }

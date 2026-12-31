@@ -136,6 +136,48 @@ async function generateWithGemini(
   return { buffer: null, error: lastError };
 }
 
+async function removeBgWithHuggingFace(sampleBuffer: Buffer): Promise<Buffer | null> {
+  const hfToken = process.env.HF_TOKEN;
+  if (!hfToken) return null;
+  try {
+    const res = await fetch(
+      'https://router.huggingface.co/hf-inference/models/briaai/RMBG-1.4',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${hfToken}`,
+          'Content-Type': 'application/octet-stream',
+        },
+        body: new Uint8Array(sampleBuffer),
+      }
+    );
+    if (!res.ok) return null;
+    return Buffer.from(await res.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+async function removeBgWithRemoveBg(sampleBuffer: Buffer): Promise<Buffer | null> {
+  const key = process.env.REMOVEBG_API_KEY;
+  if (!key) return null;
+  try {
+    const fd = new FormData();
+    fd.append('image_file', new Blob([new Uint8Array(sampleBuffer)]), 'product.jpg');
+    fd.append('size', 'auto');
+    fd.append('bg_color', 'ffffff');
+    const res = await fetch('https://api.remove.bg/v1.0/removebg', {
+      method: 'POST',
+      headers: { 'X-Api-Key': key },
+      body: fd,
+    });
+    if (!res.ok) return null;
+    return Buffer.from(await res.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
 export async function POST(req: Request) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -191,7 +233,23 @@ export async function POST(req: Request) {
     }
   }
 
-  // Step 2: If no web photo found (or gemini-only), erase background & regenerate studio packshot with Gemini
+  // Step 2: If no web photo found (or gemini-only), try free HuggingFace RMBG / Remove.bg / Gemini
+  if (!rawResultBuffer) {
+    const hfCutout = await removeBgWithHuggingFace(sampleBuffer);
+    if (hfCutout) {
+      rawResultBuffer = hfCutout;
+      method = 'gemini';
+    }
+  }
+
+  if (!rawResultBuffer) {
+    const rbgCutout = await removeBgWithRemoveBg(sampleBuffer);
+    if (rbgCutout) {
+      rawResultBuffer = rbgCutout;
+      method = 'gemini';
+    }
+  }
+
   if (!rawResultBuffer) {
     const generated = await generateWithGemini(sampleBuffer, sampleMime, name);
     if (generated.buffer) {
