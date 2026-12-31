@@ -29,7 +29,7 @@ const csp = [
   `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ''}`,
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
-  "img-src 'self' data: blob: https://images.unsplash.com https://plus.unsplash.com https://api.qrserver.com https://*.supabase.co https://images.openfoodfacts.org https://images.openbeautyfacts.org https://*.upcitemdb.com",
+  "img-src 'self' data: blob: https:",
   "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
   "form-action 'self'",
   "frame-ancestors 'none'",

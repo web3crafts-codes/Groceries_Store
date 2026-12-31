@@ -619,6 +619,47 @@ export default function BarcodeScannerPage() {
     }
   };
 
+  const handleGenerateStudioFromPending = async () => {
+    if (!pendingRawFile || !user || !supabase) {
+      productPhotoInputRef.current?.click();
+      return;
+    }
+    setIsUploadingImage(true);
+    setStudioFailReason(null);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        setIsAuthOpen(true);
+        return;
+      }
+      const fd = new FormData();
+      fd.append('file', pendingRawFile);
+      fd.append('name', name.trim());
+      fd.append('barcode', result?.barcode || manualCode.trim() || 'product');
+      fd.append('mode', 'gemini-only');
+
+      const res = await fetch('/api/images/smart-resolve', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok || !data.processed) {
+        setStudioFailReason(data.error || 'Could not generate a studio packshot.');
+        showToast('Studio generation failed — choose whether to use your original photo.', 'info');
+      } else {
+        setImageUrl(data.url);
+        setWebImages([]);
+        setPendingRawFile(null);
+        const kb = Math.round((data.bytes || 0) / 1024);
+        showToast(`Generated studio packshot (${kb} KB WebP) & saved!`, 'success');
+      }
+    } finally {
+      setIsUploadingImage(false);
+    }
+  };
+
   const handleUseOriginalRawPhoto = async () => {
     if (!pendingRawFile || !user || !supabase) return;
     setIsUploadingImage(true);
@@ -1239,11 +1280,21 @@ export default function BarcodeScannerPage() {
                         <img
                           src={img.url}
                           alt={img.title}
+                          referrerPolicy="no-referrer"
                           className="w-full h-full object-contain group-hover:scale-105 transition-transform"
                         />
                       </button>
                     ))}
                   </div>
+                  <button
+                    type="button"
+                    disabled={isUploadingImage}
+                    onClick={handleGenerateStudioFromPending}
+                    className="w-full py-1.5 px-2.5 bg-[#174D24] hover:bg-[#1D5E2C] text-white rounded-full text-[10px] font-bold inline-flex items-center justify-center gap-1 disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>None Match? Generate Studio Image from Snap</span>
+                  </button>
                 </div>
               )}
             </div>

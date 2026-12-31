@@ -22,7 +22,7 @@ export async function POST(req: Request) {
   const base64 = buffer.toString('base64');
 
   const prompt =
-    'Identify the main retail/grocery/personal-care product in this image. Return ONLY valid JSON with keys: {"name":"","brand":"","unit":"","category":""}. For "name", combine brand + product name cleanly (e.g. "Rajesh Spices Chat Masala" or "Colgate Strong Teeth Toothpaste").';
+    'Read ALL visible text, brand name, exact product title, edition, and volume/weight (e.g. 100g, 500ml, Class 10) from this product photo. Return ONLY valid JSON with keys: {"name":"","brand":"","unit":"","category":""}. For "name", include the exact brand + full product title + edition so a web image search finds this exact item.';
 
   // 1. Try all configured Gemini API keys (free tier supports gemini-3.5-flash-lite)
   const geminiKeys = getApiKeys('GEMINI_API_KEYS', 'GEMINI_API_KEY');
