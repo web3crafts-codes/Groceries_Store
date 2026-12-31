@@ -54,6 +54,23 @@ export async function GET(
     return NextResponse.json({ error: 'Invalid barcode' }, { status: 400 });
   }
 
+  // Build normalized variants (handles UPC-A 12-digit vs EAN-13 0-padded)
+  const variants = Array.from(
+    new Set([
+      code,
+      code.length === 12 ? `0${code}` : code,
+      code.length === 13 && code.startsWith('0') ? code.slice(1) : code,
+    ])
+  ).filter(Boolean);
+
+  const orConditions = variants
+    .flatMap(v => [
+      `id.eq.barcode_${v}`,
+      `slug.ilike.%${v}%`,
+      `description.ilike.%${v}%`,
+    ])
+    .join(',');
+
   // 1. Check if product already exists in our Supabase store (`freshmart.products`)
   try {
     const sb = getServerSupabase('freshmart');
@@ -61,7 +78,7 @@ export async function GET(
       const { data: existing } = await sb
         .from('products')
         .select('id, name, slug, unit, price, compare_at_price, description, image_url, category_id, stock_quantity')
-        .or(`id.eq.barcode_${code},slug.ilike.%${code}%,description.ilike.%${code}%`)
+        .or(orConditions)
         .limit(1)
         .maybeSingle();
 
@@ -71,7 +88,7 @@ export async function GET(
           source: 'store',
           barcode: code,
           name: existing.name,
-          brand: 'Desi Kirana Store',
+          brand: 'Store Inventory',
           unit: existing.unit || '1 unit',
           categoryHint: existing.category_id || 'cat_daily_groceries',
           description: existing.description || '',
@@ -95,7 +112,7 @@ export async function GET(
       const { data: catProd } = await catSb
         .from('products')
         .select('*')
-        .eq('barcode', code)
+        .in('barcode', variants)
         .limit(1)
         .maybeSingle();
 

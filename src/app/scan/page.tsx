@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Html5Qrcode } from 'html5-qrcode';
+import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { useStore } from '@/context/StoreContext';
 import { useCart } from '@/context/CartContext';
 import { useAuth } from '@/context/AuthContext';
@@ -22,11 +22,58 @@ import {
   ArrowLeft,
   Sparkles,
   ImagePlus,
+  Pencil,
+  RotateCcw,
 } from 'lucide-react';
 import type { BarcodeLookupResult } from '@/app/api/barcode/[code]/route';
 
+const SUPPORTED_FORMATS = [
+  Html5QrcodeSupportedFormats.EAN_13,
+  Html5QrcodeSupportedFormats.EAN_8,
+  Html5QrcodeSupportedFormats.UPC_A,
+  Html5QrcodeSupportedFormats.UPC_E,
+  Html5QrcodeSupportedFormats.CODE_128,
+  Html5QrcodeSupportedFormats.QR_CODE,
+];
+
+/**
+ * Validates EAN-8, UPC-A (12), and EAN-13 check digits so corrupted/partial
+ * camera reads of retail barcodes are rejected before lookup.
+ */
+function isValidRetailBarcode(raw: string): boolean {
+  const code = raw.trim();
+  if (!code || code.length < 4) return false;
+  if (!/^\d+$/.test(code)) {
+    // Allow alphanumeric QR / Code-128 IDs
+    return code.length >= 4;
+  }
+  if (code.length !== 8 && code.length !== 12 && code.length !== 13) {
+    // Non-standard numeric length (e.g. partial 9/10/11-digit misread)
+    return code.length >= 6 && code.length <= 14 ? false : true;
+  }
+
+  const digits = code.split('').map(Number);
+  const check = digits[digits.length - 1];
+  const body = digits.slice(0, -1);
+
+  let sum = 0;
+  if (code.length === 13) {
+    for (let i = 0; i < body.length; i++) {
+      sum += body[i] * (i % 2 === 0 ? 1 : 3);
+    }
+  } else {
+    // EAN-8 & UPC-A: odd positions from right (even from left when reversed) x3
+    for (let i = 0; i < body.length; i++) {
+      const fromRight = body.length - i;
+      sum += body[i] * (fromRight % 2 === 1 ? 3 : 1);
+    }
+  }
+  const expected = (10 - (sum % 10)) % 10;
+  return expected === check;
+}
+
 export default function BarcodeScannerPage() {
-  const { categories, products } = useStore();
+  const { categories, products, refreshStore } = useStore();
   const { addToCart } = useCart();
   const { user } = useAuth();
   const { showToast } = useToast();
@@ -36,6 +83,14 @@ export default function BarcodeScannerPage() {
   const productPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const priceInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Live multi-frame consensus buffer (requires 2 matching reads before accepting)
+  const lastReadRef = useRef<{ code: string; count: number; ts: number }>({
+    code: '',
+    count: 0,
+    ts: 0,
+  });
+
   const [isScanning, setIsScanning] = useState(false);
   const [cameras, setCameras] = useState<Array<{ id: string; label: string }>>([]);
   const [activeCameraIdx, setActiveCameraIdx] = useState<number>(0);
@@ -50,8 +105,9 @@ export default function BarcodeScannerPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [result, setResult] = useState<BarcodeLookupResult | null>(null);
+  const [isEditingExisting, setIsEditingExisting] = useState(false);
 
-  // Editable form state populated from barcode lookup
+  // Editable form state
   const [name, setName] = useState('');
   const [unit, setUnit] = useState('1 pack');
   const [categoryId, setCategoryId] = useState('cat_daily_groceries');
@@ -79,12 +135,33 @@ export default function BarcodeScannerPage() {
     };
   }, []);
 
+  const getScanner = () => {
+    if (!scannerRef.current) {
+      scannerRef.current = new Html5Qrcode('barcode-reader', {
+        verbose: false,
+        formatsToSupport: SUPPORTED_FORMATS,
+        experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+      });
+    }
+    return scannerRef.current;
+  };
+
+  const resetScannerState = () => {
+    setResult(null);
+    setIsEditingExisting(false);
+    setWebImages([]);
+    setManualCode('');
+    lastReadRef.current = { code: '', count: 0, ts: 0 };
+  };
+
   const lookupBarcode = async (code: string) => {
     const clean = code.trim();
     if (!clean) return;
     setManualCode(clean);
     setIsLookingUp(true);
     setResult(null);
+    setIsEditingExisting(false);
+    setWebImages([]);
 
     try {
       const res = await fetch(`/api/barcode/${encodeURIComponent(clean)}`);
@@ -95,35 +172,45 @@ export default function BarcodeScannerPage() {
       setUnit(data.unit || '1 pack');
       setPrice(data.price ? String(data.price) : '');
       setMrp(data.mrp ? String(data.mrp) : '');
-      if (typeof data.stockQuantity === 'number') {
-        setStock(String(data.stockQuantity));
-      }
+      setStock(typeof data.stockQuantity === 'number' ? String(data.stockQuantity) : '25');
       setImageUrl(data.imageUrl || '');
       setDescription(data.description || `Barcode: ${clean}`);
 
       if (data.source === 'store' && data.categoryHint) {
         setCategoryId(data.categoryHint);
-      } else if (data.categoryHint.toLowerCase().includes('soap') || data.categoryHint.toLowerCase().includes('bath')) {
+      } else if (
+        data.categoryHint.toLowerCase().includes('soap') ||
+        data.categoryHint.toLowerCase().includes('bath')
+      ) {
         setCategoryId('cat_bath_soap');
-      } else if (data.categoryHint.toLowerCase().includes('tooth') || data.categoryHint.toLowerCase().includes('oral')) {
+      } else if (
+        data.categoryHint.toLowerCase().includes('tooth') ||
+        data.categoryHint.toLowerCase().includes('oral')
+      ) {
         setCategoryId('cat_oral_care');
-      } else if (data.categoryHint.toLowerCase().includes('snack') || data.categoryHint.toLowerCase().includes('biscuit')) {
+      } else if (
+        data.categoryHint.toLowerCase().includes('snack') ||
+        data.categoryHint.toLowerCase().includes('biscuit')
+      ) {
         setCategoryId('cat_snacks');
-      } else if (data.categoryHint.toLowerCase().includes('dairy') || data.categoryHint.toLowerCase().includes('milk')) {
+      } else if (
+        data.categoryHint.toLowerCase().includes('dairy') ||
+        data.categoryHint.toLowerCase().includes('milk')
+      ) {
         setCategoryId('cat_dairy');
       } else {
         setCategoryId('cat_daily_groceries');
       }
 
       if (data.source === 'store') {
-        showToast(`Already in your store: ${data.name} (₹${data.price}). You can update price/details below.`, 'success');
+        showToast(`Already in database: ${data.name} (₹${data.price})`, 'success');
       } else if (data.found && data.price) {
-        showToast(`Detected: ${data.name} (₹${data.price})`, 'success');
+        showToast(`Found on API: ${data.name} (₹${data.price})`, 'success');
       } else if (data.found) {
-        showToast(`Detected "${data.name}" — please enter the selling price.`, 'info');
+        showToast(`Found "${data.name}" — enter selling price to add to store.`, 'info');
         setTimeout(() => priceInputRef.current?.focus(), 100);
       } else {
-        showToast('Not found in public APIs — enter product name and price below.', 'info');
+        showToast('Not found in APIs — enter product name & price to add to store.', 'info');
         setTimeout(() => nameInputRef.current?.focus(), 100);
       }
     } catch {
@@ -133,19 +220,11 @@ export default function BarcodeScannerPage() {
     }
   };
 
-  const getScanner = () => {
-    if (!scannerRef.current) {
-      scannerRef.current = new Html5Qrcode('barcode-reader', {
-        verbose: false,
-        experimentalFeatures: { useBarCodeDetectorIfSupported: true },
-      });
-    }
-    return scannerRef.current;
-  };
-
   const openManualProductForm = (prefillCode?: string) => {
-    const fallbackCode = prefillCode?.trim() || manualCode.trim() || `DK-${Date.now().toString().slice(-6)}`;
+    const fallbackCode =
+      prefillCode?.trim() || manualCode.trim() || `DK-${Date.now().toString().slice(-6)}`;
     setManualCode(fallbackCode);
+    setIsEditingExisting(false);
     setResult({
       found: false,
       source: 'none',
@@ -162,51 +241,17 @@ export default function BarcodeScannerPage() {
     setName('');
     setPrice('');
     setMrp('');
+    setStock('25');
     setImageUrl('');
     setDescription(`Barcode: ${fallbackCode}`);
     setTimeout(() => nameInputRef.current?.focus(), 100);
   };
 
-  const captureLiveVideoFrame = async () => {
-    const video = document.querySelector('#barcode-reader video') as HTMLVideoElement | null;
-    if (!video || video.readyState < 2) {
-      openManualProductForm();
-      return;
-    }
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 1280;
-    canvas.height = video.videoHeight || 720;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      openManualProductForm();
-      return;
-    }
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/jpeg', 0.95));
-    if (!blob) {
-      openManualProductForm();
-      return;
-    }
-    setIsDecodingPhoto(true);
-    try {
-      const frameFile = new File([blob], 'live-frame.jpg', { type: 'image/jpeg' });
-      const decoded = await decodeWithCanvasPasses(frameFile);
-      if (decoded) {
-        await stopCamera();
-        await lookupBarcode(decoded);
-      } else {
-        await stopCamera();
-        showToast('Could not read bars from camera frame — enter product code, name & price below.', 'info');
-        openManualProductForm();
-      }
-    } finally {
-      setIsDecodingPhoto(false);
-    }
-  };
-
   const startCamera = async (overrideIdx?: number) => {
     setCameraError(null);
     setScanTimedOut(false);
+    lastReadRef.current = { code: '', count: 0, ts: 0 };
+
     if (
       typeof window !== 'undefined' &&
       !window.isSecureContext &&
@@ -214,7 +259,7 @@ export default function BarcodeScannerPage() {
       window.location.hostname !== '127.0.0.1'
     ) {
       setCameraError(
-        'Live video stream requires HTTPS (or Chrome flag enabled). Use "Take Photo of Barcode" right below—it opens your phone camera directly over Wi-Fi!'
+        'Live video stream requires HTTPS (or Chrome flag enabled). Use "Take Photo / Upload" below!'
       );
       return;
     }
@@ -223,17 +268,29 @@ export default function BarcodeScannerPage() {
       await stopCamera();
       const scanner = getScanner();
       setIsScanning(true);
-      setTimeout(() => {
-        setScanTimedOut(true);
-      }, 6000);
+      setTimeout(() => setScanTimedOut(true), 6000);
 
-      const onDecoded = async (decodedText: string) => {
-        await stopCamera();
-        await lookupBarcode(decodedText);
+      // Multi-frame consensus + check-digit validation eliminates random wrong-number scans
+      const onFrameDecoded = async (decodedText: string) => {
+        const clean = decodedText.trim();
+        if (!isValidRetailBarcode(clean)) return;
+
+        const now = Date.now();
+        const prev = lastReadRef.current;
+        if (prev.code === clean && now - prev.ts < 1500) {
+          prev.count += 1;
+          prev.ts = now;
+        } else {
+          lastReadRef.current = { code: clean, count: 1, ts: now };
+        }
+
+        if (lastReadRef.current.count >= 2) {
+          lastReadRef.current = { code: '', count: 0, ts: 0 };
+          await stopCamera();
+          await lookupBarcode(clean);
+        }
       };
 
-      // Do NOT pass `videoConstraints` alongside `facingMode` in html5-qrcode,
-      // because html5-qrcode overrides `facingMode` with `videoConstraints`.
       let camList = cameras;
       if (camList.length === 0) {
         try {
@@ -246,7 +303,7 @@ export default function BarcodeScannerPage() {
             setCameras(camList);
           }
         } catch {
-          // Fallback to facingMode if enumerateDevices isn't ready
+          // Fallback to facingMode
         }
       }
 
@@ -254,22 +311,25 @@ export default function BarcodeScannerPage() {
         let targetIdx = typeof overrideIdx === 'number' ? overrideIdx : -1;
         if (targetIdx < 0) {
           const backIdx = camList.findIndex(
-            c =>
-              /back|rear|environment/i.test(c.label) &&
-              !/front|user|selfie/i.test(c.label)
+            c => /back|rear|environment/i.test(c.label) && !/front|user|selfie/i.test(c.label)
           );
           targetIdx = backIdx >= 0 ? backIdx : camList.length > 1 ? camList.length - 1 : 0;
         }
         setActiveCameraIdx(targetIdx);
-        await scanner.start(camList[targetIdx].id, { fps: 12, aspectRatio: 1.5 }, onDecoded, () => {});
+        await scanner.start(camList[targetIdx].id, { fps: 12, aspectRatio: 1.5 }, onFrameDecoded, () => {});
       } else {
-        await scanner.start({ facingMode: 'environment' }, { fps: 12, aspectRatio: 1.5 }, onDecoded, () => {});
+        await scanner.start(
+          { facingMode: 'environment' },
+          { fps: 12, aspectRatio: 1.5 },
+          onFrameDecoded,
+          () => {}
+        );
       }
     } catch (err: any) {
       setIsScanning(false);
       setCameraError(
         err?.message ||
-          'Could not access live camera. Allow camera permission or use "Take Photo of Barcode" below.'
+          'Could not access live camera. Allow camera permission or use "Take Photo / Upload" below.'
       );
     }
   };
@@ -277,7 +337,6 @@ export default function BarcodeScannerPage() {
   const decodeWithCanvasPasses = async (file: File): Promise<string | null> => {
     const scanner = getScanner();
 
-    // Pass 1: Native browser BarcodeDetector (much better on angled/glare photos)
     if (typeof window !== 'undefined' && 'BarcodeDetector' in window) {
       try {
         const Detector = (window as unknown as {
@@ -286,27 +345,25 @@ export default function BarcodeScannerPage() {
           };
         }).BarcodeDetector;
         const detector = new Detector({
-          formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'qr_code'],
+          formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'qr_code'],
         });
         const bitmap = await createImageBitmap(file);
         const found = await detector.detect(bitmap);
         bitmap.close();
-        const val = found.find(f => f.rawValue)?.rawValue;
-        if (val) return val;
+        const valid = found.find(f => f.rawValue && isValidRetailBarcode(f.rawValue))?.rawValue;
+        if (valid) return valid;
       } catch {
-        // Fallback to html5-qrcode canvas passes
+        // Fallback to html5-qrcode passes
       }
     }
 
-    // Pass 2: Direct html5-qrcode file scan
     try {
       const direct = await scanner.scanFile(file, false);
-      if (direct) return direct;
+      if (direct && isValidRetailBarcode(direct)) return direct;
     } catch {
-      // Continue to contrast/crop passes
+      // Continue to canvas passes
     }
 
-    // Pass 3: Offscreen canvas resize + high-contrast + center crop passes
     const imgUrl = URL.createObjectURL(file);
     try {
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -340,7 +397,7 @@ export default function BarcodeScannerPage() {
 
         try {
           const decoded = await scanner.scanFile(processedFile, false);
-          if (decoded) return decoded;
+          if (decoded && isValidRetailBarcode(decoded)) return decoded;
         } catch {
           // Try next crop
         }
@@ -350,6 +407,42 @@ export default function BarcodeScannerPage() {
     }
 
     return null;
+  };
+
+  const captureLiveVideoFrame = async () => {
+    const video = document.querySelector('#barcode-reader video') as HTMLVideoElement | null;
+    if (!video || video.readyState < 2) {
+      openManualProductForm();
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth || 1280;
+    canvas.height = video.videoHeight || 720;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      openManualProductForm();
+      return;
+    }
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/jpeg', 0.95));
+    if (!blob) {
+      openManualProductForm();
+      return;
+    }
+    setIsDecodingPhoto(true);
+    try {
+      const frameFile = new File([blob], 'live-frame.jpg', { type: 'image/jpeg' });
+      const decoded = await decodeWithCanvasPasses(frameFile);
+      await stopCamera();
+      if (decoded) {
+        await lookupBarcode(decoded);
+      } else {
+        showToast('Could not read bars — enter product name & price below.', 'info');
+        openManualProductForm();
+      }
+    } finally {
+      setIsDecodingPhoto(false);
+    }
   };
 
   const handlePhotoScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -363,10 +456,8 @@ export default function BarcodeScannerPage() {
       if (decodedText) {
         await lookupBarcode(decodedText);
       } else {
-        showToast(
-          'Could not read a barcode/QR from that photo. Crop closer to the black bars or type the barcode number.',
-          'error'
-        );
+        showToast('Could not read barcode from photo — enter details manually below.', 'info');
+        openManualProductForm();
       }
     } finally {
       setIsDecodingPhoto(false);
@@ -390,7 +481,6 @@ export default function BarcodeScannerPage() {
       const ctx = canvas.getContext('2d');
       if (!ctx) return file;
 
-      // Clean warm e-commerce studio background
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, size, size);
 
@@ -472,7 +562,7 @@ export default function BarcodeScannerPage() {
       const list = data.images || [];
       setWebImages(list);
       if (list.length === 0) {
-        showToast('No public images found for that name — snap a photo to auto-convert to WebP!', 'info');
+        showToast('No public images found — snap a photo to auto-convert to WebP!', 'info');
       }
     } catch {
       showToast('Failed to search web images.', 'error');
@@ -573,10 +663,12 @@ export default function BarcodeScannerPage() {
         const wasExisting = result?.source === 'store';
         showToast(
           wasExisting
-            ? `Updated "${name}" (₹${price}) in your store!`
-            : `Added "${name}" to your store!`,
+            ? `Updated "${name}" (₹${price}) in your database!`
+            : `Added "${name}" to your database!`,
           'success'
         );
+        await refreshStore();
+        setIsEditingExisting(false);
         if (payload.product) {
           setResult(prev =>
             prev
@@ -586,10 +678,13 @@ export default function BarcodeScannerPage() {
                   source: 'store',
                   name: payload.product.name,
                   price: Number(payload.product.price),
-                  mrp: payload.product.compare_at_price ? Number(payload.product.compare_at_price) : Number(payload.product.price),
+                  mrp: payload.product.compare_at_price
+                    ? Number(payload.product.compare_at_price)
+                    : Number(payload.product.price),
                   stockQuantity: Number(payload.product.stock_quantity),
                   storeProductId: payload.product.id,
                   storeSlug: payload.product.slug,
+                  imageUrl: payload.product.image_url,
                 }
               : prev
           );
@@ -606,6 +701,8 @@ export default function BarcodeScannerPage() {
     ? products.find(p => p.id === result.storeProductId)
     : undefined;
 
+  const isExistingInStore = result?.source === 'store';
+
   return (
     <div className="max-w-4xl mx-auto px-3 sm:px-6 py-5 sm:py-8 space-y-6">
       {/* Header */}
@@ -616,21 +713,20 @@ export default function BarcodeScannerPage() {
             className="inline-flex items-center gap-1.5 text-xs font-bold text-[#174D24] hover:underline mb-1"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Desi Kirana</span>
+            <span>Back to Store</span>
           </Link>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 flex items-center gap-2">
             <ScanBarcode className="w-6 h-6 text-[#174D24]" />
             <span>Barcode &amp; QR Product Scanner</span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-600">
-            Scan any grocery, soap, toothpaste, or snack barcode to auto-detect name, brand, image, and price.
+            Scans your store database first, then public APIs, or opens quick manual entry if unlisted.
           </p>
         </div>
       </div>
 
-      {/* Camera & Manual Entry Card */}
+      {/* Scanner Box */}
       <div className="bg-white rounded-3xl border border-[#E7E0D3] shadow-sm p-4 sm:p-6 space-y-4">
-        {/* Hidden native camera / photo input (works on HTTP Wi-Fi too!) */}
         <input
           ref={fileInputRef}
           type="file"
@@ -647,7 +743,6 @@ export default function BarcodeScannerPage() {
           </div>
         )}
 
-        {/* Camera Preview Box */}
         <div className="relative rounded-2xl overflow-hidden bg-slate-950 min-h-[240px] flex flex-col items-center justify-center">
           <div id="barcode-reader" className="w-full" />
           {!isScanning && (
@@ -659,7 +754,7 @@ export default function BarcodeScannerPage() {
                 Scan any product barcode or QR code
               </div>
               <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                Supports EAN-13, EAN-8, UPC, Code-128, and QR codes.
+                Uses 2-frame verification &amp; check-digit validation for accurate reads.
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
                 <button
@@ -765,7 +860,7 @@ export default function BarcodeScannerPage() {
               type="text"
               value={manualCode}
               onChange={e => setManualCode(e.target.value)}
-              placeholder="Or type / scan barcode number (e.g. 8901058851229)"
+              placeholder="Or type / scan barcode number (e.g. 3017620422003)"
               className="w-full h-11 pl-10 pr-3 rounded-full border border-[#E7E0D3] bg-[#FAF7F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24]"
             />
           </div>
@@ -778,29 +873,86 @@ export default function BarcodeScannerPage() {
             <span>Detect</span>
           </button>
         </form>
-
-        {/* Quick Test Barcodes */}
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-          <span className="font-semibold">Try sample barcodes:</span>
-          {[
-            { label: 'Maggi Noodles', code: '8901058851229' },
-            { label: 'Parle-G', code: '8901719110016' },
-            { label: 'Nutella', code: '3017620422003' },
-          ].map(sample => (
-            <button
-              key={sample.code}
-              type="button"
-              onClick={() => lookupBarcode(sample.code)}
-              className="px-2.5 py-1 rounded-full bg-[#F3EDE2] hover:bg-[#E8F0DC] text-[#174D24] font-semibold border border-[#E7E0D3] transition-colors"
-            >
-              {sample.label} ({sample.code})
-            </button>
-          ))}
-        </div>
       </div>
 
-      {/* Detected Product Details & Save Form */}
-      {result && (
+      {/* STATE A: Product ALREADY Exists in Store Database */}
+      {result && isExistingInStore && !isEditingExisting && (
+        <div className="bg-white rounded-3xl border-2 border-[#174D24]/40 shadow-sm p-5 sm:p-6 space-y-5 animate-fade-in">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-6 h-6 text-[#174D24]" />
+              <div>
+                <h2 className="text-base sm:text-lg font-black text-[#174D24]">
+                  Already Available in Your Database
+                </h2>
+                <div className="text-xs text-slate-500">
+                  Barcode: <span className="font-mono font-bold">{result.barcode}</span> • Stock:{' '}
+                  <span className="font-bold text-slate-800">{stock} units</span>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={resetScannerState}
+              className="px-3.5 py-1.5 rounded-full bg-[#F3EDE2] hover:bg-[#E8F0DC] text-slate-800 text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Scan Next</span>
+            </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-center gap-5">
+            <div className="w-32 h-32 rounded-2xl border border-[#E7E0D3] bg-[#FAF7F0] overflow-hidden flex items-center justify-center shrink-0">
+              {imageUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={imageUrl} alt={name} className="w-full h-full object-contain p-2" />
+              ) : (
+                <ScanBarcode className="w-10 h-10 text-slate-300" />
+              )}
+            </div>
+
+            <div className="flex-1 text-center sm:text-left space-y-2">
+              <h3 className="text-lg font-black text-slate-900">{name}</h3>
+              <div className="text-xs text-slate-500 font-medium">{unit}</div>
+              <div className="flex items-baseline justify-center sm:justify-start gap-2">
+                <span className="text-2xl font-black text-[#174D24]">₹{Number(price || 0).toFixed(0)}</span>
+                {mrp && Number(mrp) > Number(price || 0) && (
+                  <span className="text-sm text-slate-400 line-through">MRP ₹{Number(mrp).toFixed(0)}</span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap justify-center sm:justify-start gap-2.5 pt-2">
+                {matchingStoreProduct && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addToCart(matchingStoreProduct, 1);
+                      showToast(`Added ${matchingStoreProduct.name} to cart`, 'success');
+                    }}
+                    className="px-5 py-2.5 bg-[#174D24] hover:bg-[#1D5E2C] text-white rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 shadow-md"
+                  >
+                    <ShoppingCart className="w-4 h-4" />
+                    <span>Add to Cart</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setIsEditingExisting(true)}
+                  className="px-5 py-2.5 bg-[#F3EDE2] hover:bg-[#E8F0DC] text-[#174D24] border border-[#E7E0D3] rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
+                >
+                  <Pencil className="w-4 h-4" />
+                  <span>Edit Price / Details</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* STATE B: New Product (or Editing Existing Product) */}
+      {result && (!isExistingInStore || isEditingExisting) && (
         <form
           onSubmit={handleSaveToStore}
           className="bg-white rounded-3xl border border-[#E7E0D3] shadow-sm p-4 sm:p-6 space-y-5 animate-fade-in"
@@ -814,13 +966,13 @@ export default function BarcodeScannerPage() {
               )}
               <div>
                 <h2 className="text-base font-black text-slate-900">
-                  {result.source === 'store'
-                    ? 'Already Available in Your Store'
+                  {isExistingInStore
+                    ? 'Update Existing Store Product'
                     : result.found && result.price
-                    ? 'Product & Price Auto-Detected'
+                    ? 'Product & Price Found — Review & Add to Store'
                     : result.found
-                    ? 'Product Detected — Enter Price'
-                    : 'Not Found on APIs — Enter Product Name & Price'}
+                    ? 'Product Found on API — Enter Price to Add'
+                    : 'Not Found in Database or APIs — Add Product Details'}
                 </h2>
                 <div className="text-xs text-slate-500">
                   Barcode: <span className="font-mono font-bold">{result.barcode}</span> • Source:{' '}
@@ -835,23 +987,13 @@ export default function BarcodeScannerPage() {
               </div>
             </div>
 
-            {result.source === 'store' && (
-              <span className="px-3 py-1 rounded-full bg-[#E8F0DC] text-[#174D24] border border-[#174D24]/25 text-xs font-extrabold">
-                ✓ Already Added • Update Price or Details Below
-              </span>
-            )}
-
-            {matchingStoreProduct && (
+            {isExistingInStore && (
               <button
                 type="button"
-                onClick={() => {
-                  addToCart(matchingStoreProduct, 1);
-                  showToast(`Added ${matchingStoreProduct.name} to cart`, 'success');
-                }}
-                className="px-4 py-2 bg-[#FACC15] hover:bg-yellow-300 text-[#174D24] rounded-full text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm"
+                onClick={() => setIsEditingExisting(false)}
+                className="text-xs font-bold text-slate-500 hover:text-slate-800 underline"
               >
-                <ShoppingCart className="w-4 h-4" />
-                <span>Add to Cart</span>
+                Cancel Edit
               </button>
             )}
           </div>
@@ -975,9 +1117,7 @@ export default function BarcodeScannerPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  MRP (₹)
-                </label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">MRP (₹)</label>
                 <input
                   type="number"
                   step="0.01"
@@ -1002,9 +1142,7 @@ export default function BarcodeScannerPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Category
-                </label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Category</label>
                 <select
                   value={categoryId}
                   onChange={e => setCategoryId(e.target.value)}
@@ -1019,9 +1157,7 @@ export default function BarcodeScannerPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Initial Stock
-                </label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Stock</label>
                 <input
                   type="number"
                   value={stock}
@@ -1031,9 +1167,7 @@ export default function BarcodeScannerPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Image URL
-                </label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Image URL</label>
                 <input
                   type="url"
                   value={imageUrl}
@@ -1053,9 +1187,7 @@ export default function BarcodeScannerPage() {
             >
               {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
               <span>
-                {result.source === 'store'
-                  ? 'Update Product & Price in Store'
-                  : 'Save Product to Supabase Store'}
+                {isExistingInStore ? 'Update Product in Store' : 'Add Product to Store Database'}
               </span>
             </button>
           </div>

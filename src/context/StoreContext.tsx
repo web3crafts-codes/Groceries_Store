@@ -76,6 +76,7 @@ interface StoreContextType {
   ) => Promise<{ success: boolean; error?: string }>;
   createOrder: (input: CreateOrderInput) => Promise<{ success: boolean; order?: Order; error?: string }>;
   updateOrderStatus: (orderId: string, newStatus: OrderStatus) => Promise<{ success: boolean; error?: string }>;
+  refreshStore: () => Promise<void>;
 }
 
 const StoreContext = createContext<StoreContextType | undefined>(undefined);
@@ -682,6 +683,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         adjustStock,
         createOrder,
         updateOrderStatus,
+        refreshStore: async () => {
+          await refetchFromSupabase();
+        },
       }}
     >
       {children}
