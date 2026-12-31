@@ -17,12 +17,34 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'No image file provided.' }, { status: 400 });
   }
 
+  // Delegate to segregated Backend Worker if configured
+  const workerUrl = process.env.BACKEND_WORKER_URL?.trim().replace(/\/+$/, '');
+  if (workerUrl) {
+    try {
+      const wFd = new FormData();
+      wFd.append('file', file);
+      const headers: Record<string, string> = {};
+      if (process.env.WORKER_SECRET) headers['x-worker-secret'] = process.env.WORKER_SECRET;
+      const wRes = await fetch(`${workerUrl}/recognize`, {
+        method: 'POST',
+        headers,
+        body: wFd,
+      });
+      if (wRes.ok) {
+        const wData = await wRes.json();
+        return NextResponse.json(wData);
+      }
+    } catch {
+      // Fallback to inline recognition below
+    }
+  }
+
   const buffer = Buffer.from(await file.arrayBuffer());
   const mime = file.type || 'image/jpeg';
   const base64 = buffer.toString('base64');
 
   const prompt =
-    'Read ALL visible text, brand name, exact product title, edition, and volume/weight (e.g. 100g, 500ml, Class 10) from this product photo. Return ONLY valid JSON with keys: {"name":"","brand":"","unit":"","category":""}. For "name", include the exact brand + full product title + edition so a web image search finds this exact item.';
+    'Act like Google Lens for retail/grocery products. 1) Read ALL visible text, brand name, exact product title, edition, and volume/weight (e.g. 100g, 500ml, Class 10). 2) If there is NO text (e.g. loose fruit, vegetable, unlabeled bottle), visually identify and guess the closest product. Return ONLY valid JSON: {"name":"","brand":"","unit":"","category":""}.';
 
   // 1. Try all configured Gemini API keys (free tier supports gemini-3.5-flash-lite)
   const geminiKeys = getApiKeys('GEMINI_API_KEYS', 'GEMINI_API_KEY');

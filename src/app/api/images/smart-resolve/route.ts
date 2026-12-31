@@ -276,6 +276,38 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'No sample image provided.' }, { status: 400 });
   }
 
+  // Delegate studio generation to the segregated Backend Worker if configured
+  const workerUrl = process.env.BACKEND_WORKER_URL?.trim().replace(/\/+$/, '');
+  if (workerUrl) {
+    try {
+      const wFd = new FormData();
+      wFd.append('file', file);
+      wFd.append('name', name);
+      wFd.append('barcode', barcode);
+      const headers: Record<string, string> = {};
+      if (process.env.WORKER_SECRET) headers['x-worker-secret'] = process.env.WORKER_SECRET;
+      const wRes = await fetch(`${workerUrl}/generate-studio`, {
+        method: 'POST',
+        headers,
+        body: wFd,
+      });
+      const wData = await wRes.json();
+      if (wRes.ok && wData.processed) {
+        return NextResponse.json(wData);
+      }
+      return NextResponse.json(
+        {
+          processed: false,
+          canUseOriginal: true,
+          error: wData.error || 'Worker studio generation failed.',
+        },
+        { status: 422 }
+      );
+    } catch {
+      // Fallback to inline processing if worker is unreachable
+    }
+  }
+
   const sampleBuffer = Buffer.from(await file.arrayBuffer());
   const sampleMime = file.type || 'image/jpeg';
   const safeSlug = barcode.replace(/[^a-zA-Z0-9_-]/g, '') || 'product';
