@@ -263,6 +263,8 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'No sample image provided.' }, { status: 400 });
   }
 
+  const safeSlug = barcode.replace(/[^a-zA-Z0-9_-]/g, '') || 'product';
+
   // Delegate studio generation to the segregated Backend Worker if configured
   const workerUrl = process.env.BACKEND_WORKER_URL?.trim().replace(/\/+$/, '');
   if (workerUrl) {
@@ -280,7 +282,41 @@ export async function POST(req: Request) {
       });
       const wData = await wRes.json();
       if (wRes.ok && wData.processed) {
-        return NextResponse.json(wData);
+        if (wData.url) {
+          return NextResponse.json(wData);
+        }
+        if (wData.imageBase64) {
+          const workerBuf = Buffer.from(wData.imageBase64, 'base64');
+          const webpBuf = await sharp(workerBuf)
+            .rotate()
+            .resize(800, 800, {
+              fit: 'contain',
+              background: { r: 255, g: 255, b: 255, alpha: 1 },
+            })
+            .webp({ quality: 84 })
+            .toBuffer();
+
+          const srv = createClient(url, serviceKey);
+          const filePath = `${safeSlug}-${Date.now()}.webp`;
+          const { error: uploadErr } = await srv.storage
+            .from('product-images')
+            .upload(filePath, webpBuf, {
+              contentType: 'image/webp',
+              cacheControl: '31536000',
+              upsert: true,
+            });
+          if (uploadErr) {
+            return NextResponse.json({ error: uploadErr.message }, { status: 500 });
+          }
+          const { data: pub } = srv.storage.from('product-images').getPublicUrl(filePath);
+          return NextResponse.json({
+            processed: true,
+            url: pub.publicUrl,
+            method: wData.method || 'worker',
+            bytes: webpBuf.length,
+            format: 'webp',
+          });
+        }
       }
       return NextResponse.json(
         {
@@ -297,7 +333,6 @@ export async function POST(req: Request) {
 
   const sampleBuffer = Buffer.from(await file.arrayBuffer());
   const sampleMime = file.type || 'image/jpeg';
-  const safeSlug = barcode.replace(/[^a-zA-Z0-9_-]/g, '') || 'product';
 
   let rawResultBuffer: Buffer | null = null;
   let method: 'web' | 'gemini' | null = null;
