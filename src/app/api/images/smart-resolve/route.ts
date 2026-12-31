@@ -183,6 +183,68 @@ async function removeBgWithRemoveBg(sampleBuffer: Buffer): Promise<Buffer | null
   return null;
 }
 
+async function generateWithOpenAI(
+  sampleBuffer: Buffer,
+  sampleMime: string,
+  productName: string
+): Promise<{ buffer: Buffer | null; error?: string }> {
+  const keys = getApiKeys('OPENAI_API_KEYS', 'OPENAI_API_KEY');
+  if (keys.length === 0) return { buffer: null };
+
+  const prompt = `Remove the background, hands, and desk completely from this photo of "${
+    productName || 'the retail product'
+  }". Isolate only the main product, place it upright at a clean studio e-commerce angle on a pure white background (#FFFFFF) with soft commercial studio lighting and a subtle contact shadow.`;
+
+  let lastError = 'OpenAI image edit failed.';
+  for (const key of keys) {
+    try {
+      const fd = new FormData();
+      fd.append('model', 'gpt-image-1');
+      fd.append('image', new Blob([new Uint8Array(sampleBuffer)], { type: sampleMime }), 'product.png');
+      fd.append('prompt', prompt);
+      fd.append('size', '1024x1024');
+
+      const res = await fetch('https://api.openai.com/v1/images/edits', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}` },
+        body: fd,
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        lastError = err?.error?.message || `OpenAI HTTP ${res.status}`;
+        continue;
+      }
+
+      const data = await res.json();
+      const b64 = data?.data?.[0]?.b64_json;
+      if (b64) return { buffer: Buffer.from(b64, 'base64') };
+    } catch (e: unknown) {
+      lastError = e instanceof Error ? e.message : 'OpenAI request failed.';
+    }
+  }
+  return { buffer: null, error: lastError };
+}
+
+async function removeBgWithClipDrop(sampleBuffer: Buffer): Promise<Buffer | null> {
+  const keys = getApiKeys('CLIPDROP_API_KEYS', 'CLIPDROP_API_KEY');
+  for (const key of keys) {
+    try {
+      const fd = new FormData();
+      fd.append('image_file', new Blob([new Uint8Array(sampleBuffer)]), 'product.jpg');
+      const res = await fetch('https://clipdrop-api.co/remove-background/v1', {
+        method: 'POST',
+        headers: { 'x-api-key': key },
+        body: fd,
+      });
+      if (res.ok) return Buffer.from(await res.arrayBuffer());
+    } catch {
+      // Try next ClipDrop key
+    }
+  }
+  return null;
+}
+
 export async function POST(req: Request) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -238,7 +300,17 @@ export async function POST(req: Request) {
     }
   }
 
-  // Step 2: If no web photo found (or gemini-only), try free HuggingFace RMBG / Remove.bg / Gemini
+  // Step 2: If no web photo found (or gemini-only), try OpenAI -> HuggingFace RMBG -> Remove.bg -> ClipDrop -> Gemini
+  if (!rawResultBuffer) {
+    const oai = await generateWithOpenAI(sampleBuffer, sampleMime, name);
+    if (oai.buffer) {
+      rawResultBuffer = oai.buffer;
+      method = 'gemini';
+    } else if (oai.error) {
+      failureReason = oai.error;
+    }
+  }
+
   if (!rawResultBuffer) {
     const hfCutout = await removeBgWithHuggingFace(sampleBuffer);
     if (hfCutout) {
@@ -251,6 +323,14 @@ export async function POST(req: Request) {
     const rbgCutout = await removeBgWithRemoveBg(sampleBuffer);
     if (rbgCutout) {
       rawResultBuffer = rbgCutout;
+      method = 'gemini';
+    }
+  }
+
+  if (!rawResultBuffer) {
+    const cdCutout = await removeBgWithClipDrop(sampleBuffer);
+    if (cdCutout) {
+      rawResultBuffer = cdCutout;
       method = 'gemini';
     }
   }
