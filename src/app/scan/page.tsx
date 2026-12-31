@@ -100,6 +100,8 @@ export default function BarcodeScannerPage() {
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [isSearchingImages, setIsSearchingImages] = useState(false);
   const [uploadMode, setUploadMode] = useState<'auto' | 'gemini-only'>('auto');
+  const [pendingRawFile, setPendingRawFile] = useState<File | null>(null);
+  const [studioFailReason, setStudioFailReason] = useState<string | null>(null);
   const [webImages, setWebImages] = useState<Array<{ url: string; title: string; source: string }>>([]);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState('');
@@ -511,6 +513,8 @@ export default function BarcodeScannerPage() {
     }
 
     setIsUploadingImage(true);
+    setPendingRawFile(null);
+    setStudioFailReason(null);
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       const token = sessionData.session?.access_token;
@@ -531,24 +535,63 @@ export default function BarcodeScannerPage() {
         body: fd,
       });
       const data = await res.json();
-      if (!res.ok) {
-        showToast(data.error || 'Failed to resolve product image.', 'error');
+      if (!res.ok || !data.processed) {
+        if (data.canUseOriginal) {
+          setPendingRawFile(file);
+          setStudioFailReason(data.error || 'Could not generate a studio packshot.');
+          showToast('Studio processing failed — choose whether to use your original photo.', 'info');
+        } else {
+          showToast(data.error || 'Failed to process product image.', 'error');
+        }
       } else {
         setImageUrl(data.url);
         const kb = Math.round((data.bytes || 0) / 1024);
         if (data.method === 'web') {
-          showToast(`Found a better web photo (${kb} KB) & saved to Supabase Storage!`, 'success');
+          showToast(`Found clean web photo (${kb} KB WebP) & saved to Supabase!`, 'success');
         } else if (data.method === 'gemini') {
-          showToast(`Generated studio image with Gemini (${kb} KB) & saved to Supabase Storage!`, 'success');
-        } else {
-          showToast(`Converted your snap to WebP (${kb} KB) & saved to Supabase Storage!`, 'success');
+          showToast(`Generated studio packshot with Gemini (${kb} KB WebP) & saved!`, 'success');
         }
       }
     } catch {
-      showToast('Error converting/uploading product image.', 'error');
+      setPendingRawFile(file);
+      setStudioFailReason('Network error while contacting studio processor.');
+      showToast('Studio processing failed — choose whether to use your original photo.', 'error');
     } finally {
       setIsUploadingImage(false);
       if (productPhotoInputRef.current) productPhotoInputRef.current.value = '';
+    }
+  };
+
+  const handleUseOriginalRawPhoto = async () => {
+    if (!pendingRawFile || !user || !supabase) return;
+    setIsUploadingImage(true);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) return;
+
+      const webpFile = await convertFileToWebp(pendingRawFile);
+      const fd = new FormData();
+      fd.append('file', webpFile);
+      fd.append('barcode', result?.barcode || manualCode.trim() || 'product');
+
+      const res = await fetch('/api/images/upload', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+      const data = await res.json();
+      if (res.ok && data.url) {
+        setImageUrl(data.url);
+        setPendingRawFile(null);
+        setStudioFailReason(null);
+        const kb = Math.round((data.bytes || 0) / 1024);
+        showToast(`Saved original photo as WebP (${kb} KB)!`, 'success');
+      } else {
+        showToast(data.error || 'Could not upload original photo.', 'error');
+      }
+    } finally {
+      setIsUploadingImage(false);
     }
   };
 
@@ -1035,9 +1078,43 @@ export default function BarcodeScannerPage() {
                 )}
               </div>
 
-              {!imageUrl && (
+              {!imageUrl && !pendingRawFile && (
                 <div className="text-[10px] text-slate-500 text-center">
                   Blank default — snap a photo or search web
+                </div>
+              )}
+
+              {pendingRawFile && studioFailReason && (
+                <div className="w-full max-w-[230px] bg-amber-50 border border-amber-300 rounded-2xl p-2.5 space-y-2 text-center">
+                  <div className="text-[11px] font-bold text-amber-900">
+                    Studio AI conversion failed
+                  </div>
+                  <div className="text-[10px] text-amber-800 leading-snug">
+                    {studioFailReason}
+                  </div>
+                  <div className="text-[10px] font-semibold text-slate-700">
+                    Use your original photo directly?
+                  </div>
+                  <div className="flex gap-1.5 justify-center">
+                    <button
+                      type="button"
+                      disabled={isUploadingImage}
+                      onClick={handleUseOriginalRawPhoto}
+                      className="px-2.5 py-1 bg-[#174D24] text-white rounded-full text-[10px] font-bold"
+                    >
+                      Yes, Use Original
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingRawFile(null);
+                        setStudioFailReason(null);
+                      }}
+                      className="px-2.5 py-1 bg-white border border-slate-300 text-slate-700 rounded-full text-[10px] font-bold"
+                    >
+                      Discard
+                    </button>
+                  </div>
                 </div>
               )}
 

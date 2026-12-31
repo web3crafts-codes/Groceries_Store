@@ -5,7 +5,6 @@ import sharp from 'sharp';
 async function findBestWebImage(query: string): Promise<string | null> {
   if (!query || query.length < 2) return null;
 
-  // 1. SerpAPI Google Images (if configured)
   const serpKey = process.env.SERPAPI_KEY;
   if (serpKey) {
     try {
@@ -26,7 +25,6 @@ async function findBestWebImage(query: string): Promise<string | null> {
     }
   }
 
-  // 2. Open Food Facts
   try {
     const offRes = await fetch(
       `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
@@ -44,7 +42,6 @@ async function findBestWebImage(query: string): Promise<string | null> {
     // Continue
   }
 
-  // 3. Open Beauty Facts
   try {
     const obfRes = await fetch(
       `https://world.openbeautyfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
@@ -69,18 +66,18 @@ async function generateWithGemini(
   sampleBuffer: Buffer,
   sampleMime: string,
   productName: string
-): Promise<Buffer | null> {
+): Promise<{ buffer: Buffer | null; error?: string }> {
   const geminiKey = process.env.GEMINI_API_KEY;
-  if (!geminiKey) return null;
+  if (!geminiKey) {
+    return { buffer: null, error: 'GEMINI_API_KEY is not configured on the server.' };
+  }
 
   const prompt = `Extract ONLY the main retail product (${
     productName || 'the packaged grocery or personal care item'
-  }) from this photo. Completely erase any hands, fingers, table, and background clutter. Generate a high-resolution, studio-lit e-commerce product packshot of this exact product centered upright on a clean, bright white background with soft commercial studio lighting and a subtle contact shadow. Keep the product label and packaging sharp and accurate.`;
+  }) from this photo. Completely erase any hands, fingers, desk, table, and background clutter. Render a crisp, high-resolution, studio-lit e-commerce 3D packshot of this exact product standing upright at a slight 3/4 angle on a pure white background with a soft natural contact shadow underneath, keeping every label, logo, and text sharp and accurate.`;
 
-  const models = [
-    'gemini-2.0-flash-exp-image-generation',
-    'gemini-2.5-flash-image',
-  ];
+  const models = ['gemini-2.5-flash-image', 'gemini-2.0-flash-exp-image-generation'];
+  let lastError = 'Gemini could not generate a studio image.';
 
   for (const model of models) {
     try {
@@ -112,21 +109,31 @@ async function generateWithGemini(
         }
       );
 
-      if (!res.ok) continue;
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        const msg = errData?.error?.message || `HTTP ${res.status}`;
+        if (res.status === 429) {
+          lastError = 'Gemini API quota exceeded (429). Check billing/quota in Google AI Studio.';
+          break;
+        }
+        lastError = `${model}: ${msg}`;
+        continue;
+      }
+
       const data = await res.json();
       const parts = data?.candidates?.[0]?.content?.parts || [];
       const imgPart = parts.find(
         (p: { inlineData?: { data?: string } }) => p.inlineData?.data
       );
       if (imgPart?.inlineData?.data) {
-        return Buffer.from(imgPart.inlineData.data, 'base64');
+        return { buffer: Buffer.from(imgPart.inlineData.data, 'base64') };
       }
-    } catch {
-      // Try next model
+    } catch (err: unknown) {
+      lastError = err instanceof Error ? err.message : 'Gemini request failed.';
     }
   }
 
-  return null;
+  return { buffer: null, error: lastError };
 }
 
 export async function POST(req: Request) {
@@ -164,8 +171,9 @@ export async function POST(req: Request) {
   const sampleMime = file.type || 'image/jpeg';
   const safeSlug = barcode.replace(/[^a-zA-Z0-9_-]/g, '') || 'product';
 
-  let rawResultBuffer: Buffer = sampleBuffer;
-  let method: 'web' | 'gemini' | 'upload-webp' = 'upload-webp';
+  let rawResultBuffer: Buffer | null = null;
+  let method: 'web' | 'gemini' | null = null;
+  let failureReason = 'No clean web image found.';
 
   // Step 1: Search web first (unless user explicitly requested Gemini background removal)
   if (mode !== 'gemini-only') {
@@ -183,13 +191,27 @@ export async function POST(req: Request) {
     }
   }
 
-  // Step 2: If no web photo found (or gemini-only), erase background & regenerate with Gemini
-  if (method === 'upload-webp') {
+  // Step 2: If no web photo found (or gemini-only), erase background & regenerate studio packshot with Gemini
+  if (!rawResultBuffer) {
     const generated = await generateWithGemini(sampleBuffer, sampleMime, name);
-    if (generated) {
-      rawResultBuffer = generated;
+    if (generated.buffer) {
+      rawResultBuffer = generated.buffer;
       method = 'gemini';
+    } else if (generated.error) {
+      failureReason = generated.error;
     }
+  }
+
+  // Do NOT silently upload the raw sample photo if processing failed — ask the user first
+  if (!rawResultBuffer || !method) {
+    return NextResponse.json(
+      {
+        processed: false,
+        canUseOriginal: true,
+        error: failureReason,
+      },
+      { status: 422 }
+    );
   }
 
   // Step 3: Final step — convert to crisp 800x800 WebP for fast loading & minimal storage
@@ -229,10 +251,10 @@ export async function POST(req: Request) {
   const { data: publicData } = srv.storage.from('product-images').getPublicUrl(filePath);
 
   return NextResponse.json({
+    processed: true,
     url: publicData.publicUrl,
     method,
     bytes: webpBuffer.length,
     format: 'webp',
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
   });
 }
