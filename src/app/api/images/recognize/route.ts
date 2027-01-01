@@ -8,7 +8,33 @@ export interface RecognizedProduct {
   brand: string;
   unit: string;
   category: string;
-  searchQuery: string;
+  categoryId: string;
+  searchTerms: string[];
+}
+
+const STORE_CATEGORY_MAP = [
+  { id: 'cat_bath_soap', label: 'Bath, Soaps & Body Wash', keywords: ['soap', 'body wash', 'bath', 'shower'] },
+  { id: 'cat_oral_care', label: 'Oral Care & Toothpaste', keywords: ['toothpaste', 'toothbrush', 'oral', 'mouthwash', 'dental'] },
+  { id: 'cat_daily_groceries', label: 'Daily Groceries & Cooking', keywords: ['masala', 'spice', 'atta', 'flour', 'rice', 'oil', 'salt', 'dal', 'pulse', 'grocery', 'noodle', 'sauce'] },
+  { id: 'cat_staples', label: 'Organic Staples & Grains', keywords: ['organic', 'grain', 'quinoa', 'oats', 'millet'] },
+  { id: 'cat_snacks', label: 'Snacks & Munchies', keywords: ['biscuit', 'cookie', 'chips', 'snack', 'namkeen', 'chocolate', 'toffee', 'candy'] },
+  { id: 'cat_dairy', label: 'Dairy & Eggs', keywords: ['milk', 'cheese', 'butter', 'paneer', 'curd', 'yogurt', 'egg', 'dairy'] },
+  { id: 'cat_bakery', label: 'Bakery & Bread', keywords: ['bread', 'bun', 'cake', 'bakery', 'toast', 'rusk'] },
+  { id: 'cat_beverages', label: 'Cold Beverages & Juices', keywords: ['juice', 'tea', 'coffee', 'drink', 'soda', 'cola', 'water', 'beverage'] },
+  { id: 'cat_personal', label: 'Personal Care', keywords: ['shampoo', 'cream', 'lotion', 'sunscreen', 'face wash', 'hair', 'deodorant', 'personal'] },
+  { id: 'cat_household', label: 'Household & Cleaning', keywords: ['detergent', 'dishwash', 'cleaner', 'tissue', 'mop', 'household', 'surf'] },
+  { id: 'cat_produce', label: 'Fruits & Vegetables', keywords: ['fruit', 'vegetable', 'apple', 'banana', 'tomato', 'onion', 'potato', 'produce'] },
+  { id: 'cat_frozen', label: 'Frozen Foods', keywords: ['frozen', 'ice cream', 'peas', 'nuggets'] },
+];
+
+function mapCategoryId(categoryText: string, nameText: string): string {
+  const combined = `${categoryText} ${nameText}`.toLowerCase();
+  for (const cat of STORE_CATEGORY_MAP) {
+    if (cat.keywords.some(kw => combined.includes(kw))) {
+      return cat.id;
+    }
+  }
+  return 'cat_daily_groceries';
 }
 
 export async function POST(req: Request) {
@@ -21,36 +47,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'No image file provided.' }, { status: 400 });
   }
 
-  // Delegate to segregated Backend Worker if configured
-  const workerUrl = process.env.BACKEND_WORKER_URL?.trim().replace(/\/+$/, '');
-  if (workerUrl) {
-    try {
-      const wFd = new FormData();
-      wFd.append('file', file);
-      const headers: Record<string, string> = {};
-      if (process.env.WORKER_SECRET) headers['x-worker-secret'] = process.env.WORKER_SECRET;
-      const wRes = await fetch(`${workerUrl}/recognize`, {
-        method: 'POST',
-        headers,
-        body: wFd,
-      });
-      if (wRes.ok) {
-        const wData = await wRes.json();
-        return NextResponse.json(wData);
-      }
-    } catch {
-      // Fallback to inline recognition below
-    }
-  }
-
   const buffer = Buffer.from(await file.arrayBuffer());
   const mime = file.type || 'image/jpeg';
   const base64 = buffer.toString('base64');
 
   const prompt =
-    'Act like Google Lens for retail/grocery products. 1) Read ALL visible text, brand name, exact product title, edition, and volume/weight (e.g. 100g, 500ml, Class 10). 2) If there is NO text (e.g. loose fruit, vegetable, unlabeled bottle), visually identify and guess the closest product. Return ONLY valid JSON: {"name":"","brand":"","unit":"","category":""}.';
+    'Analyze this retail product photo thoroughly. Read ALL visible text, brand name, exact product title, edition, and weight/volume (e.g. 100g, 500ml). If there is no text, visually identify the product. Also choose the best store category from: Fruits & Vegetables, Dairy & Eggs, Bakery & Bread, Snacks & Munchies, Cold Beverages & Juices, Organic Staples & Grains, Household & Cleaning, Personal Care, Frozen Foods, Bath, Soaps & Body Wash, Oral Care & Toothpaste, Daily Groceries & Cooking. Return ONLY valid JSON: {"name":"","brand":"","unit":"","category":"","searchTerms":["term 1","term 2","term 3"]}.';
 
-  // 1. Try all configured Gemini API keys (free tier supports gemini-3.5-flash-lite)
+  // 1. Try Gemini Vision keys (free tier: gemini-3.5-flash-lite)
   const geminiKeys = getApiKeys('GEMINI_API_KEYS', 'GEMINI_API_KEY');
   const geminiModels = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
 
@@ -77,10 +81,7 @@ export async function POST(req: Request) {
           }
         );
 
-        if (res.status === 429 || res.status === 401 || res.status === 403) {
-          // Quota/auth failed on this key -> try next key
-          break;
-        }
+        if (res.status === 429 || res.status === 401 || res.status === 403) break;
         if (!res.ok) continue;
 
         const data = await res.json();
@@ -92,6 +93,13 @@ export async function POST(req: Request) {
           const brand = String(parsed.brand || '').trim();
           const unit = String(parsed.unit || '').trim();
           const category = String(parsed.category || '').trim();
+          const rawTerms: string[] = Array.isArray(parsed.searchTerms)
+            ? parsed.searchTerms.map((t: unknown) => String(t).trim()).filter(Boolean)
+            : [];
+          const searchTerms = Array.from(
+            new Set([fullName, [fullName, unit].filter(Boolean).join(' '), ...rawTerms].filter(Boolean))
+          ).slice(0, 4);
+
           if (fullName) {
             return NextResponse.json({
               recognized: true,
@@ -99,7 +107,8 @@ export async function POST(req: Request) {
               brand,
               unit,
               category,
-              searchQuery: [fullName, unit].filter(Boolean).join(' '),
+              categoryId: mapCategoryId(category, fullName),
+              searchTerms,
             } satisfies RecognizedProduct);
           }
         }
@@ -109,7 +118,7 @@ export async function POST(req: Request) {
     }
   }
 
-  // 2. Fallback: Groq Vision API (if GROQ_API_KEYS / GROQ_API_KEY is configured)
+  // 2. Fallback: Groq Vision API
   const groqKeys = getApiKeys('GROQ_API_KEYS', 'GROQ_API_KEY');
   for (const key of groqKeys) {
     try {
@@ -140,14 +149,24 @@ export async function POST(req: Request) {
       if (jsonMatch) {
         const parsed = JSON.parse(jsonMatch[0]);
         const fullName = String(parsed.name || '').trim();
+        const unit = String(parsed.unit || '').trim();
+        const category = String(parsed.category || '').trim();
+        const rawTerms: string[] = Array.isArray(parsed.searchTerms)
+          ? parsed.searchTerms.map((t: unknown) => String(t).trim()).filter(Boolean)
+          : [];
+        const searchTerms = Array.from(
+          new Set([fullName, [fullName, unit].filter(Boolean).join(' '), ...rawTerms].filter(Boolean))
+        ).slice(0, 4);
+
         if (fullName) {
           return NextResponse.json({
             recognized: true,
             name: fullName,
             brand: String(parsed.brand || '').trim(),
-            unit: String(parsed.unit || '').trim(),
-            category: String(parsed.category || '').trim(),
-            searchQuery: fullName,
+            unit,
+            category,
+            categoryId: mapCategoryId(category, fullName),
+            searchTerms,
           } satisfies RecognizedProduct);
         }
       }
@@ -162,6 +181,7 @@ export async function POST(req: Request) {
     brand: '',
     unit: '',
     category: '',
-    searchQuery: '',
+    categoryId: 'cat_daily_groceries',
+    searchTerms: [],
   } satisfies RecognizedProduct);
 }

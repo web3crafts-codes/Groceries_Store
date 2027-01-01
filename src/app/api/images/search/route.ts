@@ -8,6 +8,8 @@ export interface ImageSearchHit {
   source: string;
 }
 
+const TARGET_COUNT = 16;
+
 async function searchBingImages(query: string): Promise<ImageSearchHit[]> {
   try {
     const html = await fetch(
@@ -26,7 +28,7 @@ async function searchBingImages(query: string): Promise<ImageSearchHit[]> {
       if (imgUrl && !results.some(r => r.url === imgUrl)) {
         results.push({ url: imgUrl, title: query, source: 'Bing Images' });
       }
-      if (results.length >= 6) break;
+      if (results.length >= 12) break;
     }
     return results;
   } catch {
@@ -56,10 +58,10 @@ async function searchDuckDuckGoImages(query: string): Promise<ImageSearchHit[]> 
         results.push({
           url: item.image,
           title: item.title || query,
-          source: 'Web Search',
+          source: 'DuckDuckGo',
         });
       }
-      if (results.length >= 6) break;
+      if (results.length >= 10) break;
     }
     return results;
   } catch {
@@ -73,12 +75,28 @@ export async function GET(req: Request) {
 
   const { searchParams } = new URL(req.url);
   const query = (searchParams.get('q') || '').trim();
+  const extraTerms = (searchParams.get('terms') || '')
+    .split('|')
+    .map(t => t.trim())
+    .filter(Boolean);
 
   if (!query || query.length < 2) {
     return NextResponse.json({ images: [] });
   }
 
+  const queries = Array.from(
+    new Set([query, `${query} product pack`, ...extraTerms])
+  ).slice(0, 3);
+
   const hits: ImageSearchHit[] = [];
+  const pushUnique = (items: ImageSearchHit[]) => {
+    for (const h of items) {
+      if (!hits.some(existing => existing.url === h.url)) {
+        hits.push(h);
+      }
+      if (hits.length >= 20) break;
+    }
+  };
 
   // 1. Optional SerpAPI Google Images (rotates through SERPAPI_KEYS / SERPAPI_KEY)
   const serpKeys = getApiKeys('SERPAPI_KEYS', 'SERPAPI_KEY');
@@ -86,103 +104,96 @@ export async function GET(req: Request) {
     try {
       const serpRes = await fetch(
         `https://serpapi.com/search.json?engine=google_images&q=${encodeURIComponent(
-          `${query} product pack`
-        )}&gl=in&num=6&api_key=${encodeURIComponent(serpKey)}`
+          `${query} product`
+        )}&gl=in&num=12&api_key=${encodeURIComponent(serpKey)}`
       );
       if (serpRes.ok) {
         const serpData = await serpRes.json();
+        const serpHits: ImageSearchHit[] = [];
         for (const img of serpData.images_results || []) {
           if (img.original?.startsWith('https://')) {
-            hits.push({
+            serpHits.push({
               url: img.original,
               title: img.title || query,
               source: 'Google Images',
             });
           }
-          if (hits.length >= 6) break;
+          if (serpHits.length >= 12) break;
         }
-        if (hits.length > 0) break;
+        pushUnique(serpHits);
+        if (serpHits.length > 0) break;
       }
     } catch {
       // Try next SerpAPI key
     }
   }
 
-  // 2. Bing Images (reliable on Vercel / datacenter IPs)
-  if (hits.length < 6) {
-    const bingHits = await searchBingImages(`${query} product pack`);
-    for (const h of bingHits) {
-      if (!hits.some(existing => existing.url === h.url)) {
-        hits.push(h);
-      }
-      if (hits.length >= 6) break;
-    }
+  // 2. Broad Bing Images search across related terms
+  for (const q of queries) {
+    if (hits.length >= TARGET_COUNT) break;
+    pushUnique(await searchBingImages(q));
   }
 
-  // 3. Free DuckDuckGo Images (India + Global retail packshots)
-  if (hits.length < 6) {
-    const ddgHits = await searchDuckDuckGoImages(`${query} product`);
-    for (const h of ddgHits) {
-      if (!hits.some(existing => existing.url === h.url)) {
-        hits.push(h);
-      }
-      if (hits.length >= 6) break;
-    }
+  // 3. DuckDuckGo Images
+  if (hits.length < TARGET_COUNT) {
+    pushUnique(await searchDuckDuckGoImages(`${query} product`));
   }
 
-  // 3. Open Food Facts search
-  if (hits.length < 6) {
+  // 4. Open Food Facts
+  if (hits.length < 20) {
     try {
       const offRes = await fetch(
         `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
           query
-        )}&search_simple=1&action=process&json=1&page_size=6`
+        )}&search_simple=1&action=process&json=1&page_size=10`
       );
       if (offRes.ok) {
         const offData = await offRes.json();
+        const offHits: ImageSearchHit[] = [];
         for (const p of offData.products || []) {
           const img = p.image_front_url || p.image_url;
-          if (img && img.startsWith('https://') && !hits.some(h => h.url === img)) {
-            hits.push({
+          if (img && img.startsWith('https://')) {
+            offHits.push({
               url: img,
               title: p.product_name || query,
               source: 'Open Food Facts',
             });
           }
-          if (hits.length >= 6) break;
         }
+        pushUnique(offHits);
       }
     } catch {
       // Continue
     }
   }
 
-  // 4. Open Beauty Facts search (soaps, toothpaste, shampoo)
-  if (hits.length < 6) {
+  // 5. Open Beauty Facts
+  if (hits.length < 20) {
     try {
       const obfRes = await fetch(
         `https://world.openbeautyfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
           query
-        )}&search_simple=1&action=process&json=1&page_size=6`
+        )}&search_simple=1&action=process&json=1&page_size=8`
       );
       if (obfRes.ok) {
         const obfData = await obfRes.json();
+        const obfHits: ImageSearchHit[] = [];
         for (const p of obfData.products || []) {
           const img = p.image_front_url || p.image_url;
-          if (img && img.startsWith('https://') && !hits.some(h => h.url === img)) {
-            hits.push({
+          if (img && img.startsWith('https://')) {
+            obfHits.push({
               url: img,
               title: p.product_name || query,
               source: 'Open Beauty Facts',
             });
           }
-          if (hits.length >= 6) break;
         }
+        pushUnique(obfHits);
       }
     } catch {
       // Continue
     }
   }
 
-  return NextResponse.json({ images: hits.slice(0, 6) });
+  return NextResponse.json({ images: hits.slice(0, 20) });
 }

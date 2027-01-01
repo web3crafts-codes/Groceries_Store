@@ -1,7 +1,4 @@
 interface Env {
-  AI?: {
-    run: (model: string, input: Record<string, unknown>) => Promise<unknown>;
-  };
   WORKER_SECRET?: string;
   GEMINI_API_KEY?: string;
   GEMINI_API_KEYS?: string;
@@ -9,10 +6,12 @@ interface Env {
   GROQ_API_KEYS?: string;
   HF_TOKEN?: string;
   HF_TOKENS?: string;
-  OPENAI_API_KEY?: string;
-  OPENAI_API_KEYS?: string;
-  SUPABASE_URL?: string;
-  SUPABASE_SERVICE_ROLE_KEY?: string;
+  REMOVEBG_API_KEY?: string;
+  REMOVEBG_API_KEYS?: string;
+  PHOTOROOM_API_KEY?: string;
+  PHOTOROOM_API_KEYS?: string;
+  CLIPDROP_API_KEY?: string;
+  CLIPDROP_API_KEYS?: string;
 }
 
 function getKeys(env: Env, plural: keyof Env, single?: keyof Env): string[] {
@@ -321,123 +320,110 @@ async function handleRecognize(req: Request, env: Env): Promise<Response> {
   return json({ recognized: false, name: '', brand: '', unit: '', category: '', searchQuery: '' });
 }
 
-async function handleGenerateStudio(req: Request, env: Env): Promise<Response> {
+async function handleRemoveBg(req: Request, env: Env): Promise<Response> {
   const fd = await req.formData();
   const file = fd.get('file') as File | null;
-  const name = String(fd.get('name') || '').trim();
-  if (!file) return json({ error: 'No sample image provided' }, 400);
+  if (!file) return json({ error: 'No image provided' }, 400);
 
   const sampleBuf = await file.arrayBuffer();
-  const sampleMime = file.type || 'image/jpeg';
-  const sampleB64 = arrayBufferToBase64(sampleBuf);
-
-  const studioPrompt = `Transform the retail product (${
-    name || 'packaged product'
-  }) in this photo into a high-resolution commercial e-commerce studio packshot. Keep the exact brand name, logo, colors, and label text faithful to the original product. Erase any hands, desk, table, or clutter. Straighten it upright at a clean 3/4 studio angle on a pure white background (#FFFFFF) with bright softbox studio lighting and a subtle natural contact shadow.`;
-
   const errors: string[] = [];
 
-  // 1. OpenAI gpt-image-1
-  for (const key of getKeys(env, 'OPENAI_API_KEYS', 'OPENAI_API_KEY')) {
+  for (const key of getKeys(env, 'REMOVEBG_API_KEYS', 'REMOVEBG_API_KEY')) {
     try {
-      const oaiFd = new FormData();
-      oaiFd.append('model', 'gpt-image-1');
-      oaiFd.append('image', new Blob([sampleBuf], { type: sampleMime }), 'product.png');
-      oaiFd.append('prompt', studioPrompt);
-      oaiFd.append('size', '1024x1024');
-      const res = await fetch('https://api.openai.com/v1/images/edits', {
+      const rfd = new FormData();
+      rfd.append('image_file', new Blob([sampleBuf]), 'product.jpg');
+      rfd.append('size', 'auto');
+      rfd.append('bg_color', 'ffffff');
+      const res = await fetch('https://api.remove.bg/v1.0/removebg', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${key}` },
-        body: oaiFd,
+        headers: { 'X-Api-Key': key },
+        body: rfd,
       });
       if (res.ok) {
-        const d = (await res.json()) as { data?: Array<{ b64_json?: string }> };
-        const b64 = d.data?.[0]?.b64_json;
-        if (b64) {
-          return json({
-            processed: true,
-            imageBase64: b64,
-            mimeType: 'image/png',
-            method: 'openai:gpt-image-1',
-          });
-        }
-      }
-      errors.push(`OpenAI HTTP ${res.status}`);
-    } catch (e) {
-      errors.push(`OpenAI: ${e instanceof Error ? e.message : 'failed'}`);
-    }
-  }
-
-  // 2. Gemini image generation
-  for (const key of getKeys(env, 'GEMINI_API_KEYS', 'GEMINI_API_KEY')) {
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=${encodeURIComponent(
-          key
-        )}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { text: studioPrompt },
-                  { inlineData: { mimeType: sampleMime, data: sampleB64 } },
-                ],
-              },
-            ],
-            generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
-          }),
-        }
-      );
-      if (res.ok) {
-        const d = (await res.json()) as {
-          candidates?: Array<{
-            content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }> };
-          }>;
-        };
-        const part = d.candidates?.[0]?.content?.parts?.find(p => p.inlineData?.data);
-        if (part?.inlineData?.data) {
-          return json({
-            processed: true,
-            imageBase64: part.inlineData.data,
-            mimeType: part.inlineData.mimeType || 'image/png',
-            method: 'gemini:2.5-flash-image',
-          });
-        }
-      }
-      errors.push(`Gemini HTTP ${res.status}`);
-    } catch (e) {
-      errors.push(`Gemini: ${e instanceof Error ? e.message : 'failed'}`);
-    }
-  }
-
-  // 3. Cloudflare Workers AI free fallback (10,000 Neurons/day)
-  if (env.AI && name) {
-    try {
-      const cfOut = (await env.AI.run('@cf/black-forest-labs/flux-1-schnell', {
-        prompt: `Commercial e-commerce studio product packshot of "${name}", centered upright on a pure white background (#FFFFFF), soft studio lighting, subtle contact shadow, crisp packaging`,
-      })) as { image?: string } | ReadableStream;
-
-      if (cfOut && typeof cfOut === 'object' && 'image' in cfOut && cfOut.image) {
         return json({
-          processed: true,
-          imageBase64: cfOut.image,
-          mimeType: 'image/png',
-          method: 'cloudflare-ai:flux-1-schnell',
+          removed: true,
+          imageBase64: arrayBufferToBase64(await res.arrayBuffer()),
+          provider: 'Remove.bg',
         });
       }
-    } catch (e) {
-      errors.push(`Cloudflare AI: ${e instanceof Error ? e.message : 'failed'}`);
+      errors.push(`Remove.bg HTTP ${res.status}`);
+    } catch {
+      errors.push('Remove.bg failed');
+    }
+  }
+
+  for (const key of getKeys(env, 'PHOTOROOM_API_KEYS', 'PHOTOROOM_API_KEY')) {
+    try {
+      const pfd = new FormData();
+      pfd.append('image_file', new Blob([sampleBuf]), 'product.jpg');
+      const res = await fetch('https://sdk.photoroom.com/v1/segment', {
+        method: 'POST',
+        headers: { 'x-api-key': key },
+        body: pfd,
+      });
+      if (res.ok) {
+        return json({
+          removed: true,
+          imageBase64: arrayBufferToBase64(await res.arrayBuffer()),
+          provider: 'PhotoRoom',
+        });
+      }
+      errors.push(`PhotoRoom HTTP ${res.status}`);
+    } catch {
+      errors.push('PhotoRoom failed');
+    }
+  }
+
+  for (const key of getKeys(env, 'CLIPDROP_API_KEYS', 'CLIPDROP_API_KEY')) {
+    try {
+      const cfd = new FormData();
+      cfd.append('image_file', new Blob([sampleBuf]), 'product.jpg');
+      const res = await fetch('https://clipdrop-api.co/remove-background/v1', {
+        method: 'POST',
+        headers: { 'x-api-key': key },
+        body: cfd,
+      });
+      if (res.ok) {
+        return json({
+          removed: true,
+          imageBase64: arrayBufferToBase64(await res.arrayBuffer()),
+          provider: 'ClipDrop',
+        });
+      }
+      errors.push(`ClipDrop HTTP ${res.status}`);
+    } catch {
+      errors.push('ClipDrop failed');
+    }
+  }
+
+  for (const token of getKeys(env, 'HF_TOKENS', 'HF_TOKEN')) {
+    try {
+      const res = await fetch('https://router.huggingface.co/hf-inference/models/briaai/RMBG-1.4', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/octet-stream',
+        },
+        body: sampleBuf,
+      });
+      if (res.ok) {
+        return json({
+          removed: true,
+          imageBase64: arrayBufferToBase64(await res.arrayBuffer()),
+          provider: 'HuggingFace RMBG-1.4',
+        });
+      }
+      errors.push(`HF RMBG HTTP ${res.status}`);
+    } catch {
+      errors.push('HF RMBG failed');
     }
   }
 
   return json(
     {
-      processed: false,
+      removed: false,
       canUseOriginal: true,
-      error: errors.join('; ') || 'No studio image generation provider succeeded.',
+      error: errors.join('; ') || 'No background-removal key succeeded.',
     },
     422
   );
@@ -451,7 +437,6 @@ export default {
       return json({
         ok: true,
         service: 'groceries-store-worker',
-        hasAiBinding: Boolean(env.AI),
         hasSecret: Boolean(env.WORKER_SECRET),
       });
     }
@@ -468,8 +453,8 @@ export default {
       return handleRecognize(req, env);
     }
 
-    if (req.method === 'POST' && url.pathname === '/generate-studio') {
-      return handleGenerateStudio(req, env);
+    if (req.method === 'POST' && url.pathname === '/remove-bg') {
+      return handleRemoveBg(req, env);
     }
 
     return json({ error: 'Not found' }, 404);
