@@ -8,7 +8,8 @@ export interface ImageSearchHit {
   source: string;
 }
 
-const TARGET_COUNT = 16;
+const TARGET_COUNT = 24;
+const MAX_RESULTS = 30;
 
 async function searchBingImages(query: string): Promise<ImageSearchHit[]> {
   try {
@@ -28,7 +29,7 @@ async function searchBingImages(query: string): Promise<ImageSearchHit[]> {
       if (imgUrl && !results.some(r => r.url === imgUrl)) {
         results.push({ url: imgUrl, title: query, source: 'Bing Images' });
       }
-      if (results.length >= 12) break;
+      if (results.length >= 20) break;
     }
     return results;
   } catch {
@@ -61,7 +62,7 @@ async function searchDuckDuckGoImages(query: string): Promise<ImageSearchHit[]> 
           source: 'DuckDuckGo',
         });
       }
-      if (results.length >= 10) break;
+      if (results.length >= 15) break;
     }
     return results;
   } catch {
@@ -94,7 +95,7 @@ export async function GET(req: Request) {
       if (!hits.some(existing => existing.url === h.url)) {
         hits.push(h);
       }
-      if (hits.length >= 20) break;
+      if (hits.length >= MAX_RESULTS) break;
     }
   };
 
@@ -140,12 +141,12 @@ export async function GET(req: Request) {
   }
 
   // 4. Open Food Facts
-  if (hits.length < 20) {
+  if (hits.length < MAX_RESULTS) {
     try {
       const offRes = await fetch(
         `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
           query
-        )}&search_simple=1&action=process&json=1&page_size=10`
+        )}&search_simple=1&action=process&json=1&page_size=12`
       );
       if (offRes.ok) {
         const offData = await offRes.json();
@@ -168,12 +169,12 @@ export async function GET(req: Request) {
   }
 
   // 5. Open Beauty Facts
-  if (hits.length < 20) {
+  if (hits.length < MAX_RESULTS) {
     try {
       const obfRes = await fetch(
         `https://world.openbeautyfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
           query
-        )}&search_simple=1&action=process&json=1&page_size=8`
+        )}&search_simple=1&action=process&json=1&page_size=12`
       );
       if (obfRes.ok) {
         const obfData = await obfRes.json();
@@ -195,5 +196,5 @@ export async function GET(req: Request) {
     }
   }
 
-  return NextResponse.json({ images: hits.slice(0, 20) });
+  return NextResponse.json({ images: hits.slice(0, MAX_RESULTS) });
 }

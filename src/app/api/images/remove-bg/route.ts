@@ -4,110 +4,20 @@ import sharp from 'sharp';
 import { getApiKeys } from '@/lib/apiKeys';
 import { requireAdmin } from '@/lib/requireAdmin';
 
-async function removeBgWithRemoveBg(sampleBuffer: Buffer): Promise<{ buffer: Buffer | null; error?: string }> {
-  const keys = getApiKeys('REMOVEBG_API_KEYS', 'REMOVEBG_API_KEY');
-  if (keys.length === 0) return { buffer: null };
-
-  let lastErr = 'Remove.bg failed.';
-  for (const key of keys) {
-    try {
-      const fd = new FormData();
-      fd.append('image_file', new Blob([new Uint8Array(sampleBuffer)]), 'product.jpg');
-      fd.append('size', 'auto');
-      fd.append('bg_color', 'ffffff');
-      const res = await fetch('https://api.remove.bg/v1.0/removebg', {
-        method: 'POST',
-        headers: { 'X-Api-Key': key },
-        body: fd,
-      });
-      if (res.ok) return { buffer: Buffer.from(await res.arrayBuffer()) };
-      lastErr = `Remove.bg HTTP ${res.status}`;
-    } catch (e) {
-      lastErr = e instanceof Error ? e.message : 'Remove.bg failed.';
-    }
-  }
-  return { buffer: null, error: lastErr };
-}
-
-async function removeBgWithClipDrop(sampleBuffer: Buffer): Promise<{ buffer: Buffer | null; error?: string }> {
-  const keys = getApiKeys('CLIPDROP_API_KEYS', 'CLIPDROP_API_KEY');
-  if (keys.length === 0) return { buffer: null };
-
-  let lastErr = 'ClipDrop failed.';
-  for (const key of keys) {
-    try {
-      const fd = new FormData();
-      fd.append('image_file', new Blob([new Uint8Array(sampleBuffer)]), 'product.jpg');
-      const res = await fetch('https://clipdrop-api.co/remove-background/v1', {
-        method: 'POST',
-        headers: { 'x-api-key': key },
-        body: fd,
-      });
-      if (res.ok) return { buffer: Buffer.from(await res.arrayBuffer()) };
-      lastErr = `ClipDrop HTTP ${res.status}`;
-    } catch (e) {
-      lastErr = e instanceof Error ? e.message : 'ClipDrop failed.';
-    }
-  }
-  return { buffer: null, error: lastErr };
-}
-
-async function removeBgWithPhotoRoom(sampleBuffer: Buffer): Promise<{ buffer: Buffer | null; error?: string }> {
-  const keys = getApiKeys('PHOTOROOM_API_KEYS', 'PHOTOROOM_API_KEY');
-  if (keys.length === 0) return { buffer: null };
-
-  let lastErr = 'PhotoRoom failed.';
-  for (const key of keys) {
-    try {
-      const fd = new FormData();
-      fd.append('image_file', new Blob([new Uint8Array(sampleBuffer)]), 'product.jpg');
-      const res = await fetch('https://sdk.photoroom.com/v1/segment', {
-        method: 'POST',
-        headers: { 'x-api-key': key },
-        body: fd,
-      });
-      if (res.ok) return { buffer: Buffer.from(await res.arrayBuffer()) };
-      lastErr = `PhotoRoom HTTP ${res.status}`;
-    } catch (e) {
-      lastErr = e instanceof Error ? e.message : 'PhotoRoom failed.';
-    }
-  }
-  return { buffer: null, error: lastErr };
-}
-
-async function removeBgWithHuggingFace(sampleBuffer: Buffer): Promise<{ buffer: Buffer | null; error?: string }> {
-  const hfTokens = getApiKeys('HF_TOKENS', 'HF_TOKEN');
-  if (hfTokens.length === 0) return { buffer: null };
-
-  let lastErr = 'Hugging Face RMBG-1.4 failed.';
-  for (const hfToken of hfTokens) {
-    try {
-      const res = await fetch(
-        'https://router.huggingface.co/hf-inference/models/briaai/RMBG-1.4',
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${hfToken}`,
-            'Content-Type': 'application/octet-stream',
-          },
-          body: new Uint8Array(sampleBuffer),
-        }
-      );
-      if (res.ok) return { buffer: Buffer.from(await res.arrayBuffer()) };
-      lastErr = `HuggingFace RMBG HTTP ${res.status}`;
-    } catch (e) {
-      lastErr = e instanceof Error ? e.message : 'HuggingFace RMBG failed.';
-    }
-  }
-  return { buffer: null, error: lastErr };
-}
-
 export async function POST(req: Request) {
   const adminCheck = await requireAdmin(req);
   if (adminCheck instanceof NextResponse) return adminCheck;
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
+
+  const keys = getApiKeys('PHOTOROOM_API_KEYS', 'PHOTOROOM_API_KEY');
+  if (keys.length === 0) {
+    return NextResponse.json(
+      { error: 'PHOTOROOM_API_KEYS is not configured.' },
+      { status: 500 }
+    );
+  }
 
   const formData = await req.formData();
   const file = formData.get('file') as File | null;
@@ -121,39 +31,34 @@ export async function POST(req: Request) {
   const safeSlug = barcode.replace(/[^a-zA-Z0-9_-]/g, '') || 'product';
 
   let cutoutBuffer: Buffer | null = null;
-  let provider = '';
-  const errors: string[] = [];
+  let lastError = 'Photoroom background removal failed.';
 
-  for (const [name, fn] of [
-    ['Remove.bg', removeBgWithRemoveBg],
-    ['PhotoRoom', removeBgWithPhotoRoom],
-    ['ClipDrop', removeBgWithClipDrop],
-    ['HuggingFace RMBG-1.4', removeBgWithHuggingFace],
-  ] as const) {
-    const res = await fn(sampleBuffer);
-    if (res.buffer) {
-      cutoutBuffer = res.buffer;
-      provider = name;
-      break;
+  for (const key of keys) {
+    try {
+      const fd = new FormData();
+      fd.append('image_file', new Blob([new Uint8Array(sampleBuffer)]), 'product.jpg');
+      const res = await fetch('https://sdk.photoroom.com/v1/segment', {
+        method: 'POST',
+        headers: { 'x-api-key': key },
+        body: fd,
+      });
+
+      if (res.ok) {
+        cutoutBuffer = Buffer.from(await res.arrayBuffer());
+        break;
+      }
+
+      const errText = await res.text().catch(() => '');
+      lastError = `Photoroom HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`;
+    } catch (err: unknown) {
+      lastError = err instanceof Error ? err.message : 'Photoroom request failed.';
     }
-    if (res.error) errors.push(res.error);
   }
 
   if (!cutoutBuffer) {
-    return NextResponse.json(
-      {
-        removed: false,
-        canUseOriginal: true,
-        error:
-          errors.length > 0
-            ? errors.join('; ')
-            : 'No background-removal API key configured (REMOVEBG_API_KEYS, PHOTOROOM_API_KEYS, CLIPDROP_API_KEYS, or HF_TOKENS).',
-      },
-      { status: 422 }
-    );
+    return NextResponse.json({ error: lastError }, { status: 422 });
   }
 
-  // Convert isolated cutout onto clean 800x800 white WebP
   const webpBuffer = await sharp(cutoutBuffer)
     .rotate()
     .resize(800, 800, {
@@ -191,7 +96,6 @@ export async function POST(req: Request) {
   return NextResponse.json({
     removed: true,
     url: publicData.publicUrl,
-    provider,
     bytes: webpBuffer.length,
     format: 'webp',
   });

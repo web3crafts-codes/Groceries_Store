@@ -528,45 +528,15 @@ export default function BarcodeScannerPage() {
       });
       const data = await res.json();
       if (!res.ok || !data.removed) {
-        setBgRemoveError(data.error || 'Background removal failed.');
-        showToast('Background removal failed — choose whether to use original photo.', 'info');
+        const msg = data.error || 'Photoroom cutout failed.';
+        setBgRemoveError(msg);
+        showToast(msg, 'error');
       } else {
         setImageUrl(data.url);
         setWebImages([]);
         setPendingSnapFile(null);
         const kb = Math.round((data.bytes || 0) / 1024);
-        showToast(`Background removed (${data.provider}, ${kb} KB WebP)!`, 'success');
-      }
-    } finally {
-      setIsRemovingBg(false);
-    }
-  };
-
-  const handleUseOriginalAsWebp = async () => {
-    if (!pendingSnapFile) return;
-    const token = await getAuthToken();
-    if (!token) return;
-
-    setIsRemovingBg(true);
-    try {
-      const fd = new FormData();
-      fd.append('file', pendingSnapFile);
-      fd.append('barcode', result?.barcode || manualCode.trim() || 'product');
-
-      const res = await fetch('/api/images/upload', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: fd,
-      });
-      const data = await res.json();
-      if (res.ok && data.url) {
-        setImageUrl(data.url);
-        setPendingSnapFile(null);
-        setBgRemoveError(null);
-        setWebImages([]);
-        showToast('Uploaded original snapshot as WebP.', 'success');
-      } else {
-        showToast(data.error || 'Upload failed.', 'error');
+        showToast(`Photoroom cutout saved (${kb} KB WebP)!`, 'success');
       }
     } finally {
       setIsRemovingBg(false);
@@ -957,7 +927,7 @@ export default function BarcodeScannerPage() {
                     {isAnalyzingSnap
                       ? 'Analyzing Snapshot...'
                       : isSearchingImages
-                      ? 'Searching 10–20 Images...'
+                      ? 'Searching 20+ Images...'
                       : 'Snap / Upload Snapshot'}
                   </span>
                 </button>
@@ -969,7 +939,7 @@ export default function BarcodeScannerPage() {
                   className="w-full py-2 px-3 bg-[#F3EDE2] hover:bg-[#E8F0DC] text-[#174D24] border border-[#E7E0D3] rounded-full text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
                 >
                   <Search className="w-3.5 h-3.5" />
-                  <span>Search Web Images (10–20)</span>
+                  <span>Search 20+ Web Images</span>
                 </button>
 
                 <button
@@ -980,36 +950,15 @@ export default function BarcodeScannerPage() {
                 >
                   {isRemovingBg ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Scissors className="w-3.5 h-3.5" />}
                   <span>
-                    {pendingSnapFile ? 'Clear Image & Remove Background' : 'Upload Snapshot to Remove BG'}
+                    {pendingSnapFile ? 'Create Cutout of Image (Photoroom)' : 'Snap & Create Cutout (Photoroom)'}
                   </span>
                 </button>
               </div>
 
-              {bgRemoveError && pendingSnapFile && (
-                <div className="w-full bg-amber-50 border border-amber-300 rounded-2xl p-3 space-y-2 text-center">
-                  <div className="text-[11px] font-bold text-amber-900">
-                    Background removal unavailable
-                  </div>
-                  <div className="text-[10px] text-amber-800">{bgRemoveError}</div>
-                  <div className="flex gap-1.5 justify-center">
-                    <button
-                      type="button"
-                      onClick={handleUseOriginalAsWebp}
-                      className="px-3 py-1 bg-[#174D24] text-white rounded-full text-[10px] font-bold"
-                    >
-                      Use Original (WebP)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPendingSnapFile(null);
-                        setBgRemoveError(null);
-                      }}
-                      className="px-3 py-1 bg-white border border-slate-300 rounded-full text-[10px] font-bold"
-                    >
-                      Discard
-                    </button>
-                  </div>
+              {bgRemoveError && (
+                <div className="w-full bg-rose-50 border border-rose-200 rounded-2xl p-3 text-center space-y-1">
+                  <div className="text-[11px] font-bold text-rose-800">Photoroom Cutout Error</div>
+                  <div className="text-[10px] text-rose-700">{bgRemoveError}</div>
                 </div>
               )}
             </div>
@@ -1118,7 +1067,7 @@ export default function BarcodeScannerPage() {
                     className="px-3 py-1 bg-white border border-[#174D24]/30 text-[#174D24] rounded-full text-[11px] font-bold inline-flex items-center gap-1"
                   >
                     <Scissors className="w-3 h-3" />
-                    <span>None Match? Remove Background from My Snap</span>
+                    <span>None Match? Create Cutout (Photoroom)</span>
                   </button>
                 )}
               </div>

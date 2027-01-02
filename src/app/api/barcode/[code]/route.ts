@@ -142,28 +142,7 @@ export async function GET(
     // Catalog schema not yet created/exposed; continue
   }
 
-  // 3. If BACKEND_WORKER_URL is configured, delegate external multi-API barcode lookup to the segregated worker
-  const workerUrl = process.env.BACKEND_WORKER_URL?.trim().replace(/\/+$/, '');
-  if (workerUrl) {
-    try {
-      const headers: Record<string, string> = {};
-      if (process.env.WORKER_SECRET) headers['x-worker-secret'] = process.env.WORKER_SECRET;
-      const wRes = await fetch(`${workerUrl}/barcode/${encodeURIComponent(code)}`, {
-        headers,
-        cache: 'no-store',
-      });
-      if (wRes.ok) {
-        const wData = await wRes.json();
-        return NextResponse.json(wData, {
-          headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0' },
-        });
-      }
-    } catch {
-      // Fallback to local external lookups below
-    }
-  }
-
-  // 4. Query Open Food Facts (groceries, snacks, beverages, staples)
+  // 3. Query Open Food Facts (groceries, snacks, beverages, staples)
   try {
     const offRes = await fetch(
       `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json`,
