@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
 import { getApiKeys } from '@/lib/apiKeys';
-import { requireAdmin } from '@/lib/requireAdmin';
 
 export interface RecognizedProduct {
   recognized: boolean;
@@ -38,9 +37,6 @@ function mapCategoryId(categoryText: string, nameText: string): string {
 }
 
 export async function POST(req: Request) {
-  const adminCheck = await requireAdmin(req);
-  if (adminCheck instanceof NextResponse) return adminCheck;
-
   const formData = await req.formData();
   const file = formData.get('file') as File | null;
   if (!file) {

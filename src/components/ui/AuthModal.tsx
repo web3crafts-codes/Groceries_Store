@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { checkPassword, MIN_PASSWORD_LENGTH } from '@/lib/password';
-import { X, Mail, Lock, User, ShieldCheck, CheckCircle2 } from 'lucide-react';
+import { X, Mail, Lock, User, CheckCircle2, Phone } from 'lucide-react';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -14,6 +14,7 @@ interface AuthModalProps {
 export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
   const [isSignUp, setIsSignUp] = useState<boolean>(false);
   const [email, setEmail] = useState<string>('');
+  const [phone, setPhone] = useState<string>('');
   const [fullName, setFullName] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [isAdminRole, setIsAdminRole] = useState<boolean>(false);
@@ -27,16 +28,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
   if (!isOpen) return null;
 
   const handleForgotPassword = async () => {
-    if (!email) {
-      showToast('Enter your email address first, then click again', 'info');
+    if (!email.trim()) {
+      showToast('Enter your registered email or phone number first, then click Forgot password', 'info');
       return;
     }
-    const res = await requestPasswordReset(email);
+    const res = await requestPasswordReset(email.trim());
     if (res.success) {
-      // Deliberately worded so it doesn't reveal whether the address is registered.
-      showToast(`If ${email} has an account, a reset link is on its way`, 'success');
+      showToast('A password reset link has been sent to the registered email for this account', 'success');
     } else {
-      showToast(res.error || 'Could not send the reset email', 'error');
+      showToast(res.error || 'Could not send reset email — verify your email or contact support', 'error');
     }
   };
 
@@ -45,7 +45,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     setFormError(null);
     setFormSuccess(null);
 
-    if (!email || !password || (isSignUp && !fullName)) {
+    if (!email.trim() || !password || (isSignUp && (!fullName.trim() || !phone.trim()))) {
       const msg = 'Please fill in all required fields';
       setFormError(msg);
       showToast(msg, 'error');
@@ -63,9 +63,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     setIsSubmitting(true);
 
     if (isSignUp) {
-      const res = await signup(email, fullName, password);
+      const res = await signup(email.trim(), fullName.trim(), phone.trim(), password);
       if (res.success && res.needsConfirmation) {
-        const msg = `Account created! Check ${email} for a confirmation link (or confirm it in Supabase Dashboard → Authentication → Users), then sign in.`;
+        const msg = `Account created! Check ${email} for a confirmation link, then sign in.`;
         setFormSuccess(msg);
         showToast(msg, 'success');
         setIsSignUp(false);
@@ -78,9 +78,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
         showToast(msg, 'error');
       }
     } else {
-      const res = await login(email, password);
+      const res = await login(email.trim(), password);
       if (res.success) {
-        showToast(`Logged in successfully as ${email}`, 'success');
+        showToast('Logged in successfully!', 'success');
         onClose();
       } else {
         const msg = res.error || 'Failed to log in';
@@ -129,32 +129,51 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
             </div>
           )}
           {isSignUp && (
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
-              <div className="relative">
-                <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  required
-                  value={fullName}
-                  onChange={e => setFullName(e.target.value)}
-                  placeholder="e.g. Sarah Jenkins"
-                  className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm"
-                />
+            <>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name *</label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={e => setFullName(e.target.value)}
+                    placeholder="e.g. Ankit Gupta"
+                    className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm"
+                  />
+                </div>
               </div>
-            </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Phone Number *</label>
+                <div className="relative">
+                  <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="tel"
+                    required
+                    value={phone}
+                    onChange={e => setPhone(e.target.value)}
+                    placeholder="+91 98765 43210"
+                    className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm"
+                  />
+                </div>
+              </div>
+            </>
           )}
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Email Address</label>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              {isSignUp ? 'Email Address *' : 'Email or Phone Number *'}
+            </label>
             <div className="relative">
               <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
-                type="email"
+                type={isSignUp ? 'email' : 'text'}
                 required
                 value={email}
                 onChange={e => setEmail(e.target.value)}
-                placeholder="name@example.com"
+                placeholder={isSignUp ? 'you@gmail.com' : 'Email or 10-digit phone number'}
                 className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm"
               />
             </div>

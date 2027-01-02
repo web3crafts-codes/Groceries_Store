@@ -18,6 +18,7 @@ import {
   Lock,
   Landmark,
   ShieldCheck,
+  ScanBarcode,
 } from 'lucide-react';
 
 export const AdminSidebar: React.FC = () => {
@@ -45,6 +46,13 @@ export const AdminSidebar: React.FC = () => {
       label: 'Product Catalog',
       icon: Package,
       badge: `${products.length}`,
+    },
+    {
+      href: '/admin/scan',
+      label: 'Scan & Add Product',
+      icon: ScanBarcode,
+      badge: 'POS',
+      badgeColor: 'bg-emerald-600 text-white',
     },
     {
       href: '/admin/categories',

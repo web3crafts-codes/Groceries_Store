@@ -71,10 +71,12 @@ export default function CheckoutPage() {
 
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
 
-  // Customer Contact State (populated from logged-in user)
-  const [customerName, setCustomerName] = useState<string>(user?.full_name || '');
-  const [phone, setPhone] = useState<string>(user?.phone || '');
-  const [email, setEmail] = useState<string>(user?.email || '');
+  const isAdminBilling = user?.role === 'admin';
+
+  // Customer Contact State (populated from logged-in customer; left blank for Admin Walk-In Billing)
+  const [customerName, setCustomerName] = useState<string>(isAdminBilling ? '' : user?.full_name || '');
+  const [phone, setPhone] = useState<string>(isAdminBilling ? '' : user?.phone || '');
+  const [email, setEmail] = useState<string>(isAdminBilling ? '' : user?.email || '');
 
   // Delivery Address State
   const [street, setStreet] = useState<string>('');
@@ -85,7 +87,7 @@ export default function CheckoutPage() {
   const [notes, setNotes] = useState<string>('');
 
   useEffect(() => {
-    if (user) {
+    if (user && user.role !== 'admin') {
       if (!customerName) setCustomerName(user.full_name || '');
       if (!phone) setPhone(user.phone || '');
       if (!email) setEmail(user.email || '');
@@ -422,12 +424,23 @@ export default function CheckoutPage() {
               <span className="w-6 h-6 rounded-full bg-emerald-100 text-emerald-800 text-xs flex items-center justify-center font-black">
                 2
               </span>
-              <span>Contact Information</span>
+              <span>{isAdminBilling ? 'End Customer Billing Details' : 'Contact Information'}</span>
             </h2>
+
+            {isAdminBilling && (
+              <div className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900">
+                <p className="font-extrabold">Admin Walk-In / Customer Billing Order</p>
+                <p className="text-amber-800 mt-0.5">
+                  Enter the end customer&apos;s name and phone number below. This order will be recorded for the customer rather than your admin profile.
+                </p>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Customer Full Name *</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  {isAdminBilling ? 'End Customer Name *' : 'Customer Full Name *'}
+                </label>
                 <div className="relative">
                   <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
@@ -457,12 +470,16 @@ export default function CheckoutPage() {
               </div>
 
               <div className="sm:col-span-2">
-                <label className="block text-xs font-bold text-slate-700 mb-1">Email Address (For Tax Invoice & Receipt) *</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  {isAdminBilling
+                    ? 'Customer Email Address (Optional for walk-in invoice)'
+                    : 'Email Address (For Tax Invoice & Receipt) *'}
+                </label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="email"
-                    required
+                    required={!isAdminBilling}
                     value={email}
                     onChange={e => setEmail(e.target.value)}
                     placeholder="pooja.sharma@example.com"

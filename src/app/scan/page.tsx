@@ -509,8 +509,6 @@ export default function BarcodeScannerPage() {
   const handlePosPhotoMatch = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const rawFile = e.target.files?.[0];
     if (!rawFile) return;
-    const token = await getAuthToken();
-    if (!token) return;
 
     setIsMatchingPhoto(true);
     setMatchedStoreProducts([]);
@@ -521,7 +519,6 @@ export default function BarcodeScannerPage() {
 
       const res = await fetch('/api/images/recognize', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
         body: fd,
       });
 
@@ -566,7 +563,7 @@ export default function BarcodeScannerPage() {
         );
       } else {
         showToast(
-          `Recognized "${rec.name || 'item'}" — no matching product in store yet. Switch to "Add / Catalog" to add it.`,
+          `Recognized "${rec.name || 'item'}" — no matching product found in store catalog.`,
           'info'
         );
       }
@@ -738,37 +735,11 @@ export default function BarcodeScannerPage() {
         </Link>
         <h1 className="text-xl sm:text-2xl font-black text-slate-900 flex items-center gap-2">
           <ScanBarcode className="w-6 h-6 text-[#174D24]" />
-          <span>Barcode Scanner &amp; Product Cataloger</span>
+          <span>Scan &amp; Add to Cart</span>
         </h1>
         <p className="text-xs sm:text-sm text-slate-600">
-          Scan barcode or snap a product photo to add to cart, or catalog new products.
+          Scan any product barcode or snap a photo to add items directly to your cart.
         </p>
-
-        {/* 2-Mode Switcher: Scan to Cart (POS) vs Add / Catalog */}
-        <div className="inline-flex p-1 rounded-full bg-[#F3EDE2] border border-[#E7E0D3] mt-3">
-          <button
-            type="button"
-            onClick={() => setScanMode('cart')}
-            className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all ${
-              scanMode === 'cart'
-                ? 'bg-[#174D24] text-white shadow-sm'
-                : 'text-slate-700 hover:text-[#174D24]'
-            }`}
-          >
-            Scan to Cart (POS)
-          </button>
-          <button
-            type="button"
-            onClick={() => setScanMode('catalog')}
-            className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all ${
-              scanMode === 'catalog'
-                ? 'bg-[#174D24] text-white shadow-sm'
-                : 'text-slate-700 hover:text-[#174D24]'
-            }`}
-          >
-            Add / Catalog Product
-          </button>
-        </div>
       </div>
 
       {/* Scanner Box */}
@@ -894,9 +865,8 @@ export default function BarcodeScannerPage() {
         </form>
       </div>
 
-      {/* POS Visual Snapshot-to-Cart Card (when barcode doesn't work) */}
-      {scanMode === 'cart' && (
-        <div className="bg-white rounded-3xl border border-[#E7E0D3] shadow-sm p-4 sm:p-5 space-y-4">
+      {/* Visual Snapshot-to-Cart Card (when barcode doesn't work) */}
+      <div className="bg-white rounded-3xl border border-[#E7E0D3] shadow-sm p-4 sm:p-5 space-y-4">
           <input
             ref={posPhotoInputRef}
             type="file"
@@ -967,9 +937,8 @@ export default function BarcodeScannerPage() {
             </div>
           )}
         </div>
-      )}
 
-      {/* STATE A: Already in Database */}
+      {/* STATE A: Found in Store Database */}
       {result && isExistingInStore && !isEditingExisting && (
         <div className="bg-white rounded-3xl border-2 border-[#174D24]/40 shadow-sm p-5 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
@@ -1028,325 +997,36 @@ export default function BarcodeScannerPage() {
                     <span>Add to Cart</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setIsEditingExisting(true)}
-                  className="px-5 py-2.5 bg-[#F3EDE2] text-[#174D24] border border-[#E7E0D3] rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
-                >
-                  <Pencil className="w-4 h-4" />
-                  <span>Edit Price / Details</span>
-                </button>
               </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* STATE B: Add / Edit Product Form (One-Way Workflow) */}
-      {result && (!isExistingInStore || isEditingExisting) && (
-        <form
-          onSubmit={handleSaveToStore}
-          className="bg-white rounded-3xl border border-[#E7E0D3] shadow-sm p-4 sm:p-6 space-y-5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-            <div>
-              <h2 className="text-base font-black text-slate-900">
-                {isExistingInStore
-                  ? 'Update Existing Store Product'
-                  : result.found
-                  ? 'Found on External API — Review & Add'
-                  : 'Add New Product'}
-              </h2>
-              <div className="text-xs text-slate-500">
-                Barcode: <span className="font-mono font-bold">{result.barcode}</span>
+      {/* STATE B: Not in Store Catalog */}
+      {result && !isExistingInStore && (
+        <div className="bg-white rounded-3xl border border-[#E7E0D3] shadow-sm p-5 sm:p-6 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
+              <div>
+                <h2 className="text-base font-black text-slate-900">Product Not Found in Store Catalog</h2>
+                <p className="text-xs text-slate-500">Barcode: <span className="font-mono font-bold">{result.barcode}</span></p>
               </div>
             </div>
-            {isExistingInStore && (
-              <button
-                type="button"
-                onClick={() => setIsEditingExisting(false)}
-                className="text-xs font-bold text-slate-500 underline"
-              >
-                Cancel Edit
-              </button>
-            )}
-          </div>
-
-          {/* Photography Guidance Banner */}
-          <div className="p-3 rounded-2xl bg-[#FAF7F0] border border-[#E7E0D3] text-xs text-slate-700 flex items-start gap-2">
-            <Info className="w-4 h-4 text-[#174D24] shrink-0 mt-0.5" />
-            <span>
-              <strong>Snapshot Tip:</strong> Place the product upright on a <strong>plain surface</strong> under <strong>good lighting</strong> so analysis &amp; background removal produce a crisp e-commerce image.
-            </span>
-          </div>
-
-          {/* Analyzed Info Box */}
-          {analyzedInfo && (
-            <div className="p-3 rounded-2xl bg-[#E8F0DC] border border-[#174D24]/25 text-xs space-y-1">
-              <div className="font-bold text-[#174D24]">
-                Analyzed: {analyzedInfo.name} • Category: {analyzedInfo.category}
-              </div>
-              {analyzedInfo.searchTerms.length > 0 && (
-                <div className="text-[11px] text-slate-700">
-                  Search terms used: {analyzedInfo.searchTerms.join(' • ')}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Broad 20-30 Image Picker Card (placed immediately in view) */}
-          {webImages.length > 0 && (
-            <div
-              ref={webImagesRef}
-              className="bg-[#FAF7F0] p-3.5 sm:p-4 rounded-2xl border-2 border-[#174D24]/30 space-y-3 shadow-sm"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs sm:text-sm font-extrabold text-[#174D24]">
-                  Found {webImages.length} Product Images — Tap Any to Set Image:
-                </span>
-                {pendingSnapFile && (
-                  <div className="flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      disabled={isRemovingBg}
-                      onClick={() => handleRemoveBackground('removebg')}
-                      className="px-3 py-1 bg-[#174D24] text-white rounded-full text-[11px] font-bold inline-flex items-center gap-1"
-                    >
-                      <Scissors className="w-3 h-3" />
-                      <span>Erase BG (Remove.bg)</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isRemovingBg}
-                      onClick={() => handleRemoveBackground('photoroom')}
-                      className="px-3 py-1 bg-white border border-[#174D24]/30 text-[#174D24] rounded-full text-[11px] font-bold inline-flex items-center gap-1"
-                    >
-                      <Scissors className="w-3 h-3" />
-                      <span>Cutout (Photoroom)</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5 max-h-96 overflow-y-auto pr-1">
-                {webImages.map((img, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    onClick={() => handlePickWebImage(img.url)}
-                    className="group relative aspect-square rounded-xl bg-white border border-[#E7E0D3] hover:border-[#174D24] hover:ring-2 hover:ring-[#174D24]/30 overflow-hidden p-1 shadow-xs transition-all"
-                    title={`${img.title} (${img.source})`}
-                  >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={img.url}
-                      alt={img.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-contain group-hover:scale-105 transition-transform"
-                    />
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-start">
-            {/* Left: Image Preview + Snapshot + Background Removal */}
-            <div className="sm:col-span-5 flex flex-col items-center gap-3">
-              <input
-                ref={productSnapInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleSnapshotUpload}
-                className="hidden"
-              />
-
-              <div className="relative w-full aspect-square max-w-[220px] rounded-2xl border border-[#E7E0D3] bg-[#FAF7F0] overflow-hidden flex items-center justify-center">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={imageUrl || '/images/blank-product.svg'}
-                  alt={name || 'Blank placeholder'}
-                  className="w-full h-full object-contain p-2"
-                />
-                {imageUrl && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setImageUrl('');
-                      showToast('Image cleared — upload a clear snapshot or search web.', 'info');
-                    }}
-                    title="Clear / Reject image"
-                    className="absolute top-2 right-2 p-1.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white shadow-md"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-col gap-2 w-full max-w-[240px]">
-                <button
-                  type="button"
-                  disabled={isAnalyzingSnap || isSearchingImages}
-                  onClick={() => productSnapInputRef.current?.click()}
-                  className="w-full py-2.5 px-3 bg-[#174D24] hover:bg-[#1D5E2C] text-white rounded-full text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
-                >
-                  {isAnalyzingSnap || isSearchingImages ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <ImagePlus className="w-4 h-4" />
-                  )}
-                  <span>
-                    {isAnalyzingSnap
-                      ? 'Analyzing Snapshot...'
-                      : isSearchingImages
-                      ? 'Searching 20+ Images...'
-                      : 'Snap / Upload Snapshot'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isSearchingImages}
-                  onClick={handleManualBroadSearch}
-                  className="w-full py-2 px-3 bg-[#F3EDE2] hover:bg-[#E8F0DC] text-[#174D24] border border-[#E7E0D3] rounded-full text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
-                >
-                  <Search className="w-3.5 h-3.5" />
-                  <span>Search 20+ Web Images</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isRemovingBg}
-                  onClick={() => handleRemoveBackground('removebg')}
-                  className="w-full py-2 px-3 bg-white hover:bg-[#E8F0DC] text-[#174D24] border border-[#174D24]/40 rounded-full text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
-                >
-                  {isRemovingBg ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Scissors className="w-3.5 h-3.5" />}
-                  <span>
-                    {pendingSnapFile ? 'Erase Background (Remove.bg)' : 'Snap & Erase BG (Remove.bg)'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isRemovingBg}
-                  onClick={() => handleRemoveBackground('photoroom')}
-                  className="w-full py-2 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-full text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
-                >
-                  {isRemovingBg ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Scissors className="w-3.5 h-3.5" />}
-                  <span>
-                    {pendingSnapFile ? 'Create Cutout (Photoroom)' : 'Snap & Cutout (Photoroom)'}
-                  </span>
-                </button>
-              </div>
-
-              {bgRemoveError && (
-                <div className="w-full bg-rose-50 border border-rose-200 rounded-2xl p-3 text-center space-y-1">
-                  <div className="text-[11px] font-bold text-rose-800">Background Removal Error</div>
-                  <div className="text-[10px] text-rose-700">{bgRemoveError}</div>
-                </div>
-              )}
-            </div>
-
-            {/* Right: Form Fields */}
-            <div className="sm:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-bold text-slate-700 mb-1">Product Name *</label>
-                <input
-                  ref={nameInputRef}
-                  type="text"
-                  required
-                  value={name}
-                  onChange={e => setName(e.target.value)}
-                  placeholder="e.g. Colgate Strong Teeth 150g"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E7E0D3] text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Selling Price (₹) *</label>
-                <input
-                  ref={priceInputRef}
-                  type="number"
-                  step="0.01"
-                  required
-                  value={price}
-                  onChange={e => setPrice(e.target.value)}
-                  placeholder="e.g. 95"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E7E0D3] text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">MRP (₹)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={mrp}
-                  onChange={e => setMrp(e.target.value)}
-                  placeholder="e.g. 110"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E7E0D3] text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Pack Size / Unit</label>
-                <input
-                  type="text"
-                  value={unit}
-                  onChange={e => setUnit(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E7E0D3] text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Category</label>
-                <select
-                  value={categoryId}
-                  onChange={e => setCategoryId(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E7E0D3] bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24]"
-                >
-                  {categories.map(c => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Stock</label>
-                <input
-                  type="number"
-                  value={stock}
-                  onChange={e => setStock(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E7E0D3] text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Image URL</label>
-                <input
-                  type="url"
-                  value={imageUrl}
-                  onChange={e => setImageUrl(e.target.value)}
-                  placeholder="Blank default if empty"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E7E0D3] text-sm focus:outline-none focus:ring-2 focus:ring-[#174D24]"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="flex justify-end pt-2">
-            <button
-              type="submit"
-              disabled={isSaving}
-              className="px-6 py-3 bg-[#174D24] hover:bg-[#1D5E2C] text-white rounded-full text-sm font-bold inline-flex items-center gap-2 shadow-md disabled:opacity-50"
-            >
-              {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-              <span>{isExistingInStore ? 'Update Product in Store' : 'Add Product to Store Database'}</span>
+            <button type="button" onClick={resetScanner} className="px-3.5 py-1.5 rounded-full bg-[#F3EDE2] text-slate-800 text-xs font-bold inline-flex items-center gap-1.5">
+              <RotateCcw className="w-3.5 h-3.5" /><span>Scan Next</span>
             </button>
           </div>
-        </form>
+          <p className="text-xs text-slate-600">
+            This item is not in the store catalog yet. Try snapping a photo of the product above to find a matching item, or ask store staff to add it.
+          </p>
+          {user?.role === "admin" && (
+            <Link href="/admin/scan" className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#174D24] text-white rounded-full text-xs font-bold">
+              <ScanBarcode className="w-3.5 h-3.5" /><span>Open Admin Scanner to Add Product</span>
+            </Link>
+          )}
+        </div>
       )}
 
       <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />

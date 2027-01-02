@@ -21,10 +21,11 @@ interface AuthContextType {
   /** Minutes the admin unlock stays valid before it re-locks itself. */
   adminUnlockMinutes: number;
   changeAdminPasscode: (oldCode: string, newCode: string) => boolean;
-  login: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  login: (identifier: string, password: string) => Promise<{ success: boolean; error?: string }>;
   signup: (
     email: string,
     fullName: string,
+    phone: string,
     password: string
   ) => Promise<{ success: boolean; error?: string; needsConfirmation?: boolean }>;
   logout: () => Promise<void>;
@@ -33,8 +34,8 @@ interface AuthContextType {
     currentPassword: string,
     newPassword: string
   ) => Promise<{ success: boolean; error?: string }>;
-  /** Emails a reset link for people who are locked out. */
-  requestPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
+  /** Emails a reset link for people who are locked out (accepts email or phone). */
+  requestPasswordReset: (identifier: string) => Promise<{ success: boolean; error?: string }>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -235,30 +236,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   /* ------------------------------ login ------------------------------ */
 
-  const login = async (email: string, password: string) => {
+  const login = async (identifier: string, password: string) => {
     setIsLoading(true);
 
     if (!isSupabaseConfigured || !supabase) {
-      const demoUser: UserProfile = {
-        id: `usr_${Date.now()}`,
-        email,
-        full_name: email.split('@')[0],
-        role: 'customer',
-        created_at: new Date().toISOString(),
-      };
-      setUser(demoUser);
-      localStorage.setItem('freshmart_user', JSON.stringify(demoUser));
       setIsLoading(false);
-      return { success: true };
+      return { success: false, error: 'Supabase is not configured.' };
     }
 
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    let resolvedEmail = identifier.trim().toLowerCase();
+    if (!resolvedEmail.includes('@')) {
+      try {
+        const res = await fetch('/api/auth/resolve-identifier', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier }),
+        });
+        const d = await res.json();
+        if (!res.ok || !d.email) {
+          setIsLoading(false);
+          return { success: false, error: d.error || 'No account found for that phone number.' };
+        }
+        resolvedEmail = d.email;
+      } catch {
+        setIsLoading(false);
+        return { success: false, error: 'Could not verify phone number.' };
+      }
+    }
+
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: resolvedEmail,
+      password,
+    });
     if (error) {
       setIsLoading(false);
       return { success: false, error: error.message };
     }
 
-    const profile = await loadProfile(data.user.id, data.user.email ?? email);
+    const profile = await loadProfile(data.user.id, data.user.email ?? resolvedEmail);
     setUser(profile);
     setIsAdminUnlocked(profile?.role === 'admin' && isUnlockFresh());
     setIsLoading(false);
@@ -267,21 +282,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   /* ------------------------------ signup ------------------------------ */
 
-  const signup = async (email: string, fullName: string, password: string) => {
+  const signup = async (email: string, fullName: string, phone: string, password: string) => {
     setIsLoading(true);
 
     if (!isSupabaseConfigured || !supabase) {
-      const demoUser: UserProfile = {
-        id: `usr_${Date.now()}`,
-        email,
-        full_name: fullName,
-        role: 'customer',
-        created_at: new Date().toISOString(),
-      };
-      setUser(demoUser);
-      localStorage.setItem('freshmart_user', JSON.stringify(demoUser));
       setIsLoading(false);
-      return { success: true };
+      return { success: false, error: 'Supabase is not configured.' };
     }
 
     // Create account via server route (avoids Supabase free-tier SMTP rate limits)
@@ -290,7 +296,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const apiRes = await fetch('/api/auth/signup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, fullName, password }),
+        body: JSON.stringify({ email, fullName, phone, password }),
       });
       const apiData = await apiRes.json();
 
@@ -367,12 +373,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true };
   };
 
-  const requestPasswordReset = async (email: string) => {
+  const requestPasswordReset = async (identifier: string) => {
     if (!isSupabaseConfigured || !supabase) {
       return { success: false, error: 'Password resets need Supabase to be connected.' };
     }
 
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    let resolvedEmail = identifier.trim().toLowerCase();
+    if (!resolvedEmail.includes('@')) {
+      try {
+        const res = await fetch('/api/auth/resolve-identifier', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier }),
+        });
+        const d = await res.json();
+        if (!res.ok || !d.email) {
+          return {
+            success: false,
+            error: d.error || 'No account found. Enter your registered email or contact support.',
+          };
+        }
+        resolvedEmail = d.email;
+      } catch {
+        return { success: false, error: 'Could not look up that phone number.' };
+      }
+    }
+
+    const { error } = await supabase.auth.resetPasswordForEmail(resolvedEmail, {
       redirectTo: `${window.location.origin}/reset-password`,
     });
 
