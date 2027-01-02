@@ -69,6 +69,7 @@ export default function BarcodeScannerPage() {
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const barcodePhotoInputRef = useRef<HTMLInputElement | null>(null);
   const productSnapInputRef = useRef<HTMLInputElement | null>(null);
+  const webImagesRef = useRef<HTMLDivElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const priceInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -394,6 +395,11 @@ export default function BarcodeScannerPage() {
       }
       const list = data.images || [];
       setWebImages(list);
+      if (list.length > 0) {
+        setTimeout(() => {
+          webImagesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 120);
+      }
       return list;
     } finally {
       setIsSearchingImages(false);
@@ -877,6 +883,50 @@ export default function BarcodeScannerPage() {
             </div>
           )}
 
+          {/* Broad 20-30 Image Picker Card (placed immediately in view) */}
+          {webImages.length > 0 && (
+            <div
+              ref={webImagesRef}
+              className="bg-[#FAF7F0] p-3.5 sm:p-4 rounded-2xl border-2 border-[#174D24]/30 space-y-3 shadow-sm"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs sm:text-sm font-extrabold text-[#174D24]">
+                  Found {webImages.length} Product Images — Tap Any to Set Image:
+                </span>
+                {pendingSnapFile && (
+                  <button
+                    type="button"
+                    disabled={isRemovingBg}
+                    onClick={handleRemoveBackground}
+                    className="px-3 py-1 bg-white border border-[#174D24]/30 text-[#174D24] rounded-full text-[11px] font-bold inline-flex items-center gap-1"
+                  >
+                    <Scissors className="w-3 h-3" />
+                    <span>None Match? Create Cutout (Photoroom)</span>
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5 max-h-96 overflow-y-auto pr-1">
+                {webImages.map((img, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => handlePickWebImage(img.url)}
+                    className="group relative aspect-square rounded-xl bg-white border border-[#E7E0D3] hover:border-[#174D24] hover:ring-2 hover:ring-[#174D24]/30 overflow-hidden p-1 shadow-xs transition-all"
+                    title={`${img.title} (${img.source})`}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={img.url}
+                      alt={img.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-contain group-hover:scale-105 transition-transform"
+                    />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-start">
             {/* Left: Image Preview + Snapshot + Background Removal */}
             <div className="sm:col-span-5 flex flex-col items-center gap-3">
@@ -1051,47 +1101,6 @@ export default function BarcodeScannerPage() {
               </div>
             </div>
           </div>
-
-          {/* Broad 10-20 Image Picker Grid */}
-          {webImages.length > 0 && (
-            <div className="bg-[#FAF7F0] p-3.5 rounded-2xl border border-[#E7E0D3] space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#174D24]">
-                  Found {webImages.length} Product Images — Tap to Select (Saved as WebP):
-                </span>
-                {pendingSnapFile && (
-                  <button
-                    type="button"
-                    disabled={isRemovingBg}
-                    onClick={handleRemoveBackground}
-                    className="px-3 py-1 bg-white border border-[#174D24]/30 text-[#174D24] rounded-full text-[11px] font-bold inline-flex items-center gap-1"
-                  >
-                    <Scissors className="w-3 h-3" />
-                    <span>None Match? Create Cutout (Photoroom)</span>
-                  </button>
-                )}
-              </div>
-              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 max-h-80 overflow-y-auto pr-1">
-                {webImages.map((img, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    onClick={() => handlePickWebImage(img.url)}
-                    className="group aspect-square rounded-xl bg-white border border-[#E7E0D3] hover:border-[#174D24] overflow-hidden p-1 shadow-xs"
-                    title={`${img.title} (${img.source})`}
-                  >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={img.url}
-                      alt={img.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-contain group-hover:scale-105 transition-transform"
-                    />
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
 
           <div className="flex justify-end pt-2">
             <button
