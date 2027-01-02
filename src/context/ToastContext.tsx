@@ -36,18 +36,29 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   return (
     <ToastContext.Provider value={{ showToast }}>
       {children}
-      <div className="fixed bottom-20 md:bottom-5 right-4 left-4 sm:left-auto z-[9999] flex flex-col gap-2 max-w-md w-auto sm:w-full pointer-events-none">
-        {toasts.map(toast => (
-          <div
-            key={toast.id}
-            className={`pointer-events-auto flex items-center justify-between p-4 rounded-2xl shadow-2xl border-2 text-sm font-semibold ${
-              toast.type === 'success'
-                ? 'bg-[#174D24] text-white border-[#FACC15]/60'
-                : toast.type === 'error'
-                ? 'bg-rose-700 text-white border-rose-400'
-                : 'bg-slate-900 text-white border-slate-600'
-            }`}
-          >
+      <div
+        style={{ zIndex: 99999 }}
+        className="fixed bottom-20 md:bottom-5 right-4 left-4 sm:left-auto flex flex-col gap-2 max-w-md w-auto sm:w-full pointer-events-none"
+      >
+        {toasts.map(toast => {
+          const bg =
+            toast.type === 'success'
+              ? '#174D24'
+              : toast.type === 'error'
+              ? '#B91C1C'
+              : '#0F172A';
+          const border =
+            toast.type === 'success'
+              ? '#FACC15'
+              : toast.type === 'error'
+              ? '#FCA5A5'
+              : '#475569';
+          return (
+            <div
+              key={toast.id}
+              style={{ backgroundColor: bg, borderColor: border, color: '#FFFFFF', opacity: 1 }}
+              className="pointer-events-auto flex items-center justify-between p-4 rounded-2xl shadow-2xl border-2 text-sm font-semibold"
+            >
             <div className="flex items-center gap-3">
               {toast.type === 'success' && <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />}
               {toast.type === 'error' && <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />}
@@ -56,12 +67,13 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             </div>
             <button
               onClick={() => removeToast(toast.id)}
-              className="p-1 hover:bg-white/10 rounded-lg text-slate-300 hover:text-white transition-colors ml-3"
+              className="p-1 hover:bg-white/10 rounded-lg text-white/80 hover:text-white transition-colors ml-3"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
-        ))}
+          );
+        })}
       </div>
     </ToastContext.Provider>
   );

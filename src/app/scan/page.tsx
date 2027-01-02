@@ -406,22 +406,51 @@ export default function BarcodeScannerPage() {
     }
   };
 
+  const shrinkForUpload = async (file: File): Promise<File> => {
+    const imgUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new window.Image();
+        el.onload = () => resolve(el);
+        el.onerror = reject;
+        el.src = imgUrl;
+      });
+      const maxDim = 1024;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      if (scale >= 1 && file.size < 400_000) return file;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return file;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/jpeg', 0.85));
+      return blob ? new File([blob], 'snap.jpg', { type: 'image/jpeg' }) : file;
+    } catch {
+      return file;
+    } finally {
+      URL.revokeObjectURL(imgUrl);
+    }
+  };
+
   // ONE-WAY SNAPSHOT WORKFLOW:
   // 1. Analyze Snapshot -> Name, Category, Unit, Related Search Terms
-  // 2. Search broadly for 10-20 web images
-  // 3. Keep snapshot ready for Background Removal if none of the 10-20 match
+  // 2. Search broadly for 20+ web images
+  // 3. Keep snapshot ready for Remove.bg / Photoroom if none match
   const handleSnapshotUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const rawFile = e.target.files?.[0];
+    if (!rawFile) return;
     const token = await getAuthToken();
     if (!token) return;
 
     setIsAnalyzingSnap(true);
-    setPendingSnapFile(file);
     setBgRemoveError(null);
     setWebImages([]);
 
     try {
+      const file = await shrinkForUpload(rawFile);
+      setPendingSnapFile(file);
+
       const recFd = new FormData();
       recFd.append('file', file);
       const recRes = await fetch('/api/images/recognize', {
@@ -511,7 +540,7 @@ export default function BarcodeScannerPage() {
     }
   };
 
-  const handleRemoveBackground = async () => {
+  const handleRemoveBackground = async (provider: 'removebg' | 'photoroom') => {
     if (!pendingSnapFile) {
       productSnapInputRef.current?.click();
       return;
@@ -526,6 +555,7 @@ export default function BarcodeScannerPage() {
       const fd = new FormData();
       fd.append('file', pendingSnapFile);
       fd.append('barcode', result?.barcode || manualCode.trim() || 'product');
+      fd.append('provider', provider);
 
       const res = await fetch('/api/images/remove-bg', {
         method: 'POST',
@@ -534,7 +564,7 @@ export default function BarcodeScannerPage() {
       });
       const data = await res.json();
       if (!res.ok || !data.removed) {
-        const msg = data.error || 'Photoroom cutout failed.';
+        const msg = data.error || 'Background removal failed.';
         setBgRemoveError(msg);
         showToast(msg, 'error');
       } else {
@@ -542,7 +572,7 @@ export default function BarcodeScannerPage() {
         setWebImages([]);
         setPendingSnapFile(null);
         const kb = Math.round((data.bytes || 0) / 1024);
-        showToast(`Photoroom cutout saved (${kb} KB WebP)!`, 'success');
+        showToast(`Background removed (${data.provider}, ${kb} KB WebP)!`, 'success');
       }
     } finally {
       setIsRemovingBg(false);
@@ -894,15 +924,26 @@ export default function BarcodeScannerPage() {
                   Found {webImages.length} Product Images — Tap Any to Set Image:
                 </span>
                 {pendingSnapFile && (
-                  <button
-                    type="button"
-                    disabled={isRemovingBg}
-                    onClick={handleRemoveBackground}
-                    className="px-3 py-1 bg-white border border-[#174D24]/30 text-[#174D24] rounded-full text-[11px] font-bold inline-flex items-center gap-1"
-                  >
-                    <Scissors className="w-3 h-3" />
-                    <span>None Match? Create Cutout (Photoroom)</span>
-                  </button>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isRemovingBg}
+                      onClick={() => handleRemoveBackground('removebg')}
+                      className="px-3 py-1 bg-[#174D24] text-white rounded-full text-[11px] font-bold inline-flex items-center gap-1"
+                    >
+                      <Scissors className="w-3 h-3" />
+                      <span>Erase BG (Remove.bg)</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRemovingBg}
+                      onClick={() => handleRemoveBackground('photoroom')}
+                      className="px-3 py-1 bg-white border border-[#174D24]/30 text-[#174D24] rounded-full text-[11px] font-bold inline-flex items-center gap-1"
+                    >
+                      <Scissors className="w-3 h-3" />
+                      <span>Cutout (Photoroom)</span>
+                    </button>
+                  </div>
                 )}
               </div>
               <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5 max-h-96 overflow-y-auto pr-1">
@@ -995,19 +1036,31 @@ export default function BarcodeScannerPage() {
                 <button
                   type="button"
                   disabled={isRemovingBg}
-                  onClick={handleRemoveBackground}
-                  className="w-full py-2 px-3 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-full text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  onClick={() => handleRemoveBackground('removebg')}
+                  className="w-full py-2 px-3 bg-white hover:bg-[#E8F0DC] text-[#174D24] border border-[#174D24]/40 rounded-full text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
                 >
                   {isRemovingBg ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Scissors className="w-3.5 h-3.5" />}
                   <span>
-                    {pendingSnapFile ? 'Create Cutout of Image (Photoroom)' : 'Snap & Create Cutout (Photoroom)'}
+                    {pendingSnapFile ? 'Erase Background (Remove.bg)' : 'Snap & Erase BG (Remove.bg)'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isRemovingBg}
+                  onClick={() => handleRemoveBackground('photoroom')}
+                  className="w-full py-2 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-full text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  {isRemovingBg ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Scissors className="w-3.5 h-3.5" />}
+                  <span>
+                    {pendingSnapFile ? 'Create Cutout (Photoroom)' : 'Snap & Cutout (Photoroom)'}
                   </span>
                 </button>
               </div>
 
               {bgRemoveError && (
                 <div className="w-full bg-rose-50 border border-rose-200 rounded-2xl p-3 text-center space-y-1">
-                  <div className="text-[11px] font-bold text-rose-800">Photoroom Cutout Error</div>
+                  <div className="text-[11px] font-bold text-rose-800">Background Removal Error</div>
                   <div className="text-[10px] text-rose-700">{bgRemoveError}</div>
                 </div>
               )}

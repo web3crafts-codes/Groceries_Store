@@ -55,11 +55,34 @@ export async function POST(req: Request) {
     if (!sourceUrl.startsWith('https://')) {
       return NextResponse.json({ error: 'Valid HTTPS sourceUrl required.' }, { status: 400 });
     }
-    const imgRes = await fetch(sourceUrl);
-    if (!imgRes.ok) {
-      return NextResponse.json({ error: 'Could not download remote image.' }, { status: 400 });
+    let origin = 'https://www.google.com/';
+    try {
+      origin = new URL(sourceUrl).origin + '/';
+    } catch {
+      // keep default
     }
-    const remoteMime = imgRes.headers.get('content-type') || 'image/jpeg';
+    const imgRes = await fetch(sourceUrl, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: 'image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8',
+        Referer: origin,
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!imgRes.ok) {
+      return NextResponse.json(
+        { error: `Image host blocked download (HTTP ${imgRes.status}). Try another image.` },
+        { status: 400 }
+      );
+    }
+    const remoteMime = imgRes.headers.get('content-type') || '';
+    if (remoteMime.includes('text/html')) {
+      return NextResponse.json(
+        { error: 'Image link returned a webpage instead of an image. Pick another preview.' },
+        { status: 400 }
+      );
+    }
     const arrayBuffer = await imgRes.arrayBuffer();
     fileBuffer = Buffer.from(arrayBuffer);
     if (remoteMime.includes('webp')) {

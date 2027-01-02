@@ -11,17 +11,10 @@ export async function POST(req: Request) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
 
-  const keys = getApiKeys('PHOTOROOM_API_KEYS', 'PHOTOROOM_API_KEY');
-  if (keys.length === 0) {
-    return NextResponse.json(
-      { error: 'PHOTOROOM_API_KEYS is not configured.' },
-      { status: 500 }
-    );
-  }
-
   const formData = await req.formData();
   const file = formData.get('file') as File | null;
   const barcode = String(formData.get('barcode') || 'product').trim();
+  const provider = String(formData.get('provider') || 'removebg').trim();
 
   if (!file) {
     return NextResponse.json({ error: 'No image file provided.' }, { status: 400 });
@@ -31,27 +24,57 @@ export async function POST(req: Request) {
   const safeSlug = barcode.replace(/[^a-zA-Z0-9_-]/g, '') || 'product';
 
   let cutoutBuffer: Buffer | null = null;
-  let lastError = 'Photoroom background removal failed.';
+  let lastError = 'Background removal failed.';
 
-  for (const key of keys) {
-    try {
-      const fd = new FormData();
-      fd.append('image_file', new Blob([new Uint8Array(sampleBuffer)]), 'product.jpg');
-      const res = await fetch('https://sdk.photoroom.com/v1/segment', {
-        method: 'POST',
-        headers: { 'x-api-key': key },
-        body: fd,
-      });
-
-      if (res.ok) {
-        cutoutBuffer = Buffer.from(await res.arrayBuffer());
-        break;
+  if (provider === 'photoroom') {
+    const keys = getApiKeys('PHOTOROOM_API_KEYS', 'PHOTOROOM_API_KEY');
+    if (keys.length === 0) {
+      return NextResponse.json({ error: 'PHOTOROOM_API_KEYS is not configured.' }, { status: 500 });
+    }
+    for (const key of keys) {
+      try {
+        const fd = new FormData();
+        fd.append('image_file', new Blob([new Uint8Array(sampleBuffer)]), 'product.jpg');
+        const res = await fetch('https://sdk.photoroom.com/v1/segment', {
+          method: 'POST',
+          headers: { 'x-api-key': key },
+          body: fd,
+        });
+        if (res.ok) {
+          cutoutBuffer = Buffer.from(await res.arrayBuffer());
+          break;
+        }
+        const errText = await res.text().catch(() => '');
+        lastError = `Photoroom HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`;
+      } catch (err: unknown) {
+        lastError = err instanceof Error ? err.message : 'Photoroom request failed.';
       }
-
-      const errText = await res.text().catch(() => '');
-      lastError = `Photoroom HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`;
-    } catch (err: unknown) {
-      lastError = err instanceof Error ? err.message : 'Photoroom request failed.';
+    }
+  } else {
+    const keys = getApiKeys('REMOVEBG_API_KEYS', 'REMOVEBG_API_KEY');
+    if (keys.length === 0) {
+      return NextResponse.json({ error: 'REMOVEBG_API_KEYS is not configured.' }, { status: 500 });
+    }
+    for (const key of keys) {
+      try {
+        const fd = new FormData();
+        fd.append('image_file', new Blob([new Uint8Array(sampleBuffer)]), 'product.jpg');
+        fd.append('size', 'auto');
+        fd.append('bg_color', 'ffffff');
+        const res = await fetch('https://api.remove.bg/v1.0/removebg', {
+          method: 'POST',
+          headers: { 'X-Api-Key': key },
+          body: fd,
+        });
+        if (res.ok) {
+          cutoutBuffer = Buffer.from(await res.arrayBuffer());
+          break;
+        }
+        const errText = await res.text().catch(() => '');
+        lastError = `Remove.bg HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`;
+      } catch (err: unknown) {
+        lastError = err instanceof Error ? err.message : 'Remove.bg request failed.';
+      }
     }
   }
 
@@ -95,6 +118,7 @@ export async function POST(req: Request) {
 
   return NextResponse.json({
     removed: true,
+    provider,
     url: publicData.publicUrl,
     bytes: webpBuffer.length,
     format: 'webp',
