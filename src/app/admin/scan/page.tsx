@@ -4,7 +4,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { useStore } from '@/context/StoreContext';
-import { useCart } from '@/context/CartContext';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { supabase } from '@/lib/supabase';
@@ -14,7 +13,6 @@ import {
   CameraOff,
   ScanBarcode,
   Search,
-  ShoppingCart,
   Save,
   CheckCircle2,
   AlertCircle,
@@ -62,12 +60,12 @@ function isValidRetailBarcode(raw: string): boolean {
 
 export default function BarcodeScannerPage() {
   const { categories, products, refreshStore } = useStore();
-  const { addToCart } = useCart();
   const { user } = useAuth();
   const { showToast } = useToast();
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const barcodePhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const noBarcodeSnapInputRef = useRef<HTMLInputElement | null>(null);
   const productSnapInputRef = useRef<HTMLInputElement | null>(null);
   const webImagesRef = useRef<HTMLDivElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
@@ -91,10 +89,6 @@ export default function BarcodeScannerPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
 
-  const [scanMode, setScanMode] = useState<'cart' | 'catalog'>('catalog');
-  const [matchedStoreProducts, setMatchedStoreProducts] = useState<typeof products>([]);
-  const [isMatchingPhoto, setIsMatchingPhoto] = useState(false);
-  const posPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [result, setResult] = useState<BarcodeLookupResult | null>(null);
   const [isEditingExisting, setIsEditingExisting] = useState(false);
 
@@ -215,13 +209,7 @@ export default function BarcodeScannerPage() {
       }
 
       if (data.source === 'store') {
-        const storeProd = products.find(p => p.id === data.storeProductId);
-        if (scanMode === 'cart' && storeProd) {
-          addToCart(storeProd, 1);
-          showToast(`Added "${storeProd.name}" (₹${storeProd.price}) to cart!`, 'success');
-        } else {
-          showToast(`Already in your database: ${data.name}`, 'success');
-        }
+        showToast(`Already in your database: ${data.name}`, 'success');
       } else if (data.found && data.price) {
         showToast(`Found on API: ${data.name} (₹${data.price})`, 'success');
       } else if (data.found) {
@@ -380,8 +368,9 @@ export default function BarcodeScannerPage() {
       if (decoded) {
         await lookupBarcode(decoded);
       } else {
-        showToast('Could not read barcode — enter details manually below.', 'info');
+        showToast('No barcode detected — analyzing product photo instead...', 'info');
         openManualEntry();
+        await analyzeSnapshotFile(file);
       }
     } finally {
       setIsDecodingPhoto(false);
@@ -447,9 +436,7 @@ export default function BarcodeScannerPage() {
   // 1. Analyze Snapshot -> Name, Category, Unit, Related Search Terms
   // 2. Search broadly for 20+ web images
   // 3. Keep snapshot ready for Remove.bg / Photoroom if none match
-  const handleSnapshotUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const rawFile = e.target.files?.[0];
-    if (!rawFile) return;
+  const analyzeSnapshotFile = async (rawFile: File) => {
     const token = await getAuthToken();
     if (!token) return;
 
@@ -502,77 +489,28 @@ export default function BarcodeScannerPage() {
       }
     } finally {
       setIsAnalyzingSnap(false);
+    }
+  };
+
+  const handleSnapshotUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const rawFile = e.target.files?.[0];
+    if (!rawFile) return;
+    try {
+      await analyzeSnapshotFile(rawFile);
+    } finally {
       if (productSnapInputRef.current) productSnapInputRef.current.value = '';
     }
   };
 
-  const handlePosPhotoMatch = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleNoBarcodeSnap = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const rawFile = e.target.files?.[0];
     if (!rawFile) return;
-    const token = await getAuthToken();
-    if (!token) return;
-
-    setIsMatchingPhoto(true);
-    setMatchedStoreProducts([]);
     try {
-      const file = await shrinkForUpload(rawFile);
-      const fd = new FormData();
-      fd.append('file', file);
-
-      const res = await fetch('/api/images/recognize', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: fd,
-      });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => null);
-        showToast(err?.error || 'Could not recognize product from snapshot.', 'error');
-        return;
-      }
-
-      const rec = await res.json();
-      const queryText = [rec.name, rec.brand, ...(rec.searchTerms || [])]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      const words = Array.from(
-        new Set(queryText.split(/[^a-z0-9]+/).filter(w => w.length >= 2))
-      );
-
-      // Score & sort all active store products by visual/text match
-      const scored = products
-        .filter(p => p.is_active)
-        .map(p => {
-          const hay = `${p.name} ${p.description} ${p.unit}`.toLowerCase();
-          let score = 0;
-          for (const w of words) {
-            if (p.name.toLowerCase().includes(w)) score += 3;
-            else if (hay.includes(w)) score += 1;
-          }
-          if (rec.categoryId && p.category_id === rec.categoryId) score += 2;
-          return { product: p, score };
-        })
-        .filter(item => item.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 9)
-        .map(item => item.product);
-
-      setMatchedStoreProducts(scored);
-      if (scored.length > 0) {
-        showToast(
-          `Recognized "${rec.name || 'product'}" — tap a matching item below to add to cart.`,
-          'success'
-        );
-      } else {
-        showToast(
-          `Recognized "${rec.name || 'item'}" — no matching product in store yet. Switch to "Add / Catalog" to add it.`,
-          'info'
-        );
-      }
+      await stopCamera();
+      openManualEntry();
+      await analyzeSnapshotFile(rawFile);
     } finally {
-      setIsMatchingPhoto(false);
-      if (posPhotoInputRef.current) posPhotoInputRef.current.value = '';
+      if (noBarcodeSnapInputRef.current) noBarcodeSnapInputRef.current.value = '';
     }
   };
 
@@ -734,41 +672,15 @@ export default function BarcodeScannerPage() {
           className="inline-flex items-center gap-1.5 text-xs font-bold text-[#174D24] hover:underline mb-1"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Back to Store</span>
+          <span>Back to Admin Products</span>
         </Link>
         <h1 className="text-xl sm:text-2xl font-black text-slate-900 flex items-center gap-2">
           <ScanBarcode className="w-6 h-6 text-[#174D24]" />
-          <span>Barcode Scanner &amp; Product Cataloger</span>
+          <span>Admin Product Scanner</span>
         </h1>
         <p className="text-xs sm:text-sm text-slate-600">
-          Scan barcode or snap a product photo to add to cart, or catalog new products.
+          Scan a product barcode to add or update inventory, or snap a product photo to add without a barcode.
         </p>
-
-        {/* 2-Mode Switcher: Scan to Cart (POS) vs Add / Catalog */}
-        <div className="inline-flex p-1 rounded-full bg-[#F3EDE2] border border-[#E7E0D3] mt-3">
-          <button
-            type="button"
-            onClick={() => setScanMode('cart')}
-            className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all ${
-              scanMode === 'cart'
-                ? 'bg-[#174D24] text-white shadow-sm'
-                : 'text-slate-700 hover:text-[#174D24]'
-            }`}
-          >
-            Scan to Cart (POS)
-          </button>
-          <button
-            type="button"
-            onClick={() => setScanMode('catalog')}
-            className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all ${
-              scanMode === 'catalog'
-                ? 'bg-[#174D24] text-white shadow-sm'
-                : 'text-slate-700 hover:text-[#174D24]'
-            }`}
-          >
-            Add / Catalog Product
-          </button>
-        </div>
       </div>
 
       {/* Scanner Box */}
@@ -779,6 +691,14 @@ export default function BarcodeScannerPage() {
           accept="image/*"
           capture="environment"
           onChange={handleBarcodePhotoUpload}
+          className="hidden"
+        />
+        <input
+          ref={noBarcodeSnapInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          onChange={handleNoBarcodeSnap}
           className="hidden"
         />
 
@@ -817,10 +737,12 @@ export default function BarcodeScannerPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => openManualEntry()}
-                  className="px-4 py-2.5 bg-white/15 hover:bg-white/25 text-white rounded-full text-xs font-bold"
+                  disabled={isAnalyzingSnap}
+                  onClick={() => noBarcodeSnapInputRef.current?.click()}
+                  className="px-4 py-2.5 bg-white/15 hover:bg-white/25 text-white rounded-full text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
                 >
-                  + Add Without Barcode
+                  {isAnalyzingSnap ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImagePlus className="w-4 h-4" />}
+                  <span>{isAnalyzingSnap ? 'Analyzing...' : 'No Barcode? Snap Product'}</span>
                 </button>
               </div>
             </div>
@@ -894,81 +816,6 @@ export default function BarcodeScannerPage() {
         </form>
       </div>
 
-      {/* POS Visual Snapshot-to-Cart Card (when barcode doesn't work) */}
-      {scanMode === 'cart' && (
-        <div className="bg-white rounded-3xl border border-[#E7E0D3] shadow-sm p-4 sm:p-5 space-y-4">
-          <input
-            ref={posPhotoInputRef}
-            type="file"
-            accept="image/*"
-            capture="environment"
-            onChange={handlePosPhotoMatch}
-            className="hidden"
-          />
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm sm:text-base font-black text-slate-900">
-                Barcode Not Working? Snap Product to Add to Cart
-              </h2>
-              <p className="text-xs text-slate-500">
-                Take a photo of the product and select the matching store item sorted by relevance.
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={isMatchingPhoto}
-              onClick={() => posPhotoInputRef.current?.click()}
-              className="px-5 py-2.5 bg-[#174D24] hover:bg-[#1D5E2C] text-white rounded-full text-xs font-bold inline-flex items-center gap-2 shadow-sm disabled:opacity-50 shrink-0"
-            >
-              {isMatchingPhoto ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <ImagePlus className="w-4 h-4" />
-              )}
-              <span>{isMatchingPhoto ? 'Identifying Product...' : 'Snap Product to Match'}</span>
-            </button>
-          </div>
-
-          {matchedStoreProducts.length > 0 && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-1">
-              {matchedStoreProducts.map(prod => (
-                <div
-                  key={prod.id}
-                  className="bg-[#FAF7F0] rounded-2xl border border-[#E7E0D3] p-2.5 flex flex-col justify-between gap-2"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-14 h-14 rounded-xl bg-white border border-[#E7E0D3] overflow-hidden shrink-0 flex items-center justify-center">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={prod.image_url || '/images/blank-product.svg'}
-                        alt={prod.name}
-                        className="w-full h-full object-contain p-1"
-                      />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-900 line-clamp-2">{prod.name}</div>
-                      <div className="text-[11px] text-slate-500">{prod.unit}</div>
-                      <div className="text-sm font-black text-[#174D24]">₹{prod.price.toFixed(0)}</div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      addToCart(prod, 1);
-                      showToast(`Added "${prod.name}" to cart!`, 'success');
-                    }}
-                    className="w-full py-1.5 bg-[#174D24] hover:bg-[#1D5E2C] text-white rounded-full text-xs font-bold inline-flex items-center justify-center gap-1"
-                  >
-                    <ShoppingCart className="w-3.5 h-3.5" />
-                    <span>Add to Cart</span>
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
       {/* STATE A: Already in Database */}
       {result && isExistingInStore && !isEditingExisting && (
         <div className="bg-white rounded-3xl border-2 border-[#174D24]/40 shadow-sm p-5 sm:p-6 space-y-4">
@@ -1015,23 +862,10 @@ export default function BarcodeScannerPage() {
               </div>
 
               <div className="flex flex-wrap justify-center sm:justify-start gap-2.5 pt-2">
-                {matchingStoreProduct && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      addToCart(matchingStoreProduct, 1);
-                      showToast(`Added ${matchingStoreProduct.name} to cart`, 'success');
-                    }}
-                    className="px-5 py-2.5 bg-[#174D24] text-white rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
-                  >
-                    <ShoppingCart className="w-4 h-4" />
-                    <span>Add to Cart</span>
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => setIsEditingExisting(true)}
-                  className="px-5 py-2.5 bg-[#F3EDE2] text-[#174D24] border border-[#E7E0D3] rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
+                  className="px-5 py-2.5 bg-[#174D24] hover:bg-[#1D5E2C] text-white rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
                 >
                   <Pencil className="w-4 h-4" />
                   <span>Edit Price / Details</span>
